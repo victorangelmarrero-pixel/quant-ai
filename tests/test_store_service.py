@@ -34,10 +34,7 @@ class FakeProvider:
         if self.fail:
             raise self.fail
         t0 = pd.Timestamp(start).ceil("5min")
-        starts = [
-            t.to_pydatetime()
-            for t in pd.date_range(t0, end, freq="5min", inclusive="left", tz="UTC")
-        ]
+        starts = [t.to_pydatetime() for t in pd.date_range(t0, end, freq="5min", inclusive="left", tz="UTC")]
         starts = [s for s in starts if s.timestamp() + 300 <= NOW[0].timestamp()]
         df = make_bars(starts)
         df[["open", "high", "low", "close"]] *= self.scale
@@ -139,9 +136,7 @@ def test_invalid_rows_quarantined_not_stored(svc):
 
 def test_unsupported_series(svc):
     service, *_ = svc
-    bad = WatchlistItem(
-        symbol="SPY", asset_class=AssetClass.ETF, provider="fake", timeframes=[Timeframe.M5]
-    )
+    bad = WatchlistItem(symbol="SPY", asset_class=AssetClass.ETF, provider="fake", timeframes=[Timeframe.M5])
     assert service.update(bad, Timeframe.M5).status == "unsupported"
 
 

@@ -124,13 +124,9 @@ def test_yahoo_errors_classified():
             raise ValueError("no such symbol")
 
     with pytest.raises(TransientProviderError):
-        YahooProvider(lambda s: T()).fetch_ohlcv(
-            "SPY", Timeframe.M5, utc(2026, 1, 1), utc(2026, 1, 2)
-        )
+        YahooProvider(lambda s: T()).fetch_ohlcv("SPY", Timeframe.M5, utc(2026, 1, 1), utc(2026, 1, 2))
     with pytest.raises(PermanentProviderError):
-        YahooProvider(lambda s: V()).fetch_ohlcv(
-            "ZZZ", Timeframe.M5, utc(2026, 1, 1), utc(2026, 1, 2)
-        )
+        YahooProvider(lambda s: V()).fetch_ohlcv("ZZZ", Timeframe.M5, utc(2026, 1, 1), utc(2026, 1, 2))
     with pytest.raises(PermanentProviderError):
         YahooProvider().fetch_ohlcv("SPY", Timeframe.H4, utc(2026, 1, 1), utc(2026, 1, 2))
 
@@ -149,8 +145,6 @@ def test_ccxt_paginates_dedupes_and_drops_forming_bar():
     row = lambda m, p: [ms(m), p, p + 1, p - 1, p + 0.5, 3.0]  # noqa: E731
     pages = [[row(0, 10), row(5, 11)], [row(5, 11), row(10, 12), row(55, 13)], []]
     prov = CcxtProvider("kraken", FakeExchange(pages), clock=lambda: utc(2026, 11, 29, 10, 57))
-    df = prov.fetch_ohlcv(
-        "BTC/USD", Timeframe.M5, utc(2026, 11, 29, 10, 0), utc(2026, 11, 29, 11, 0)
-    )
+    df = prov.fetch_ohlcv("BTC/USD", Timeframe.M5, utc(2026, 11, 29, 10, 0), utc(2026, 11, 29, 11, 0))
     assert [t.minute for t in df["ts"]] == [0, 5, 10]  # 10:55 bar still forming -> dropped
     assert df["ts"].is_unique and prov.id == "ccxt:kraken"

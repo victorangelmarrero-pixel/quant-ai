@@ -24,9 +24,7 @@ class ModeTransitionError(Exception):
     pass
 
 
-def transition(
-    current: TradingMode, target: TradingMode, confirmation: str | None = None
-) -> TradingMode:
+def transition(current: TradingMode, target: TradingMode, confirmation: str | None = None) -> TradingMode:
     """Return the new mode, or raise. Fails closed: anything unexpected is rejected."""
     if not isinstance(target, TradingMode):
         raise ModeTransitionError(f"unknown mode: {target!r}")

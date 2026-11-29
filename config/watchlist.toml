@@ -3,34 +3,34 @@
 symbol = "SPY"
 asset_class = "etf"
 provider = "yahoo"
-timeframes = ["5m", "1d"]
+timeframes = ["5m", "1h", "1d"]
 
 [[instrument]]
 symbol = "QQQ"
 asset_class = "etf"
 provider = "yahoo"
-timeframes = ["5m", "1d"]
+timeframes = ["5m", "1h", "1d"]
 
 [[instrument]]
 symbol = "NVDA"
 asset_class = "equity"
 provider = "yahoo"
-timeframes = ["5m", "1d"]
+timeframes = ["5m", "1h", "1d"]
 
 [[instrument]]
 symbol = "AAPL"
 asset_class = "equity"
 provider = "yahoo"
-timeframes = ["5m", "1d"]
+timeframes = ["5m", "1h", "1d"]
 
 [[instrument]]
 symbol = "BTC/USD"
 asset_class = "crypto"
 provider = "ccxt:kraken"
-timeframes = ["5m", "1d"]
+timeframes = ["5m", "1h", "1d"]
 
 [[instrument]]
 symbol = "ETH/USD"
 asset_class = "crypto"
 provider = "ccxt:kraken"
-timeframes = ["5m", "1d"]
+timeframes = ["5m", "1h", "1d"]

@@ -1,3 +1,44 @@
-# Strategy registry
-No strategies implemented yet. Baselines planned for Phase 3: trend following, mean reversion, momentum.
-Every strategy is an unproven hypothesis until validated out-of-sample (see Phase 4).
+# Strategy and detector registry
+
+Everything below is an **unproven research hypothesis**. Parameters are untuned defaults.
+No profitability, win rate or probability is claimed until Phase 4 validation (out-of-sample,
+walk-forward, costs, multiple-testing control). Signals are computed on the close of a
+completed bar `t` and only exist from that bar's close; assumed execution (next-bar open,
+costs, slippage) is modelled in Phase 4. Short signals are research-only.
+
+## Strategies (`quant_ai/strategies/`)
+| Name | Entry (long; short mirrors) | Stop / target | Exit | Invalidation | Regime | Known limits |
+|---|---|---|---|---|---|---|
+| `trend_following` | EMA20 > EMA50, close > EMA20, ADX14 >= 25, +DI > -DI | 2 ATR / 2R | close < EMA20 | close beyond EMA50 | trending | whipsaws in ranges; lagging |
+| `mean_reversion` | close < lower Bollinger(20,2), RSI14 <= 30, ADX14 < 25 | 2 ATR / band midpoint | close >= midpoint | ADX >= 25 | ranges | fails in trends; AVOID when extreme occurs with ADX >= 25 |
+| `momentum` | vol-scaled 20-bar log ROC >= 1.0 and MACD line > 0 | 2.5 ATR / 2R | MACD line < 0 | stop | persistent moves | reversal crashes; MACD histogram deliberately unused (decays in steady trends) |
+
+Classifications: LONG CANDIDATE, SHORT CANDIDATE (research-only), WAIT, AVOID, INSUFFICIENT DATA.
+Multi-timeframe: a higher-timeframe trend (EMA20/50) enters only from bars whose close time
+<= the lower-timeframe bar's close time (`strategies/mtf.py`); opposing trend is reported as conflicting evidence.
+
+## Anomaly detectors (`quant_ai/anomaly/`), OHLCV only
+| Detector | Statistic (all use bars before the move for scale) | Bias semantics |
+|---|---|---|
+| `abnormal_move` | robust z of 1-bar log return (median/MAD, 100 bars) >= 4 | none (watch) |
+| `flash_crash_candidate` | 3-bar drop >= 6 robust sigma and >= 1.5%; wick-only fully-recovered spikes emitted as REJECTED `possible_bad_print` | +1 = rebound hypothesis |
+| `unusual_volume` | relative volume >= 3 (same time-of-day median for intraday equities) and log-volume robust z >= 3 | none |
+| `price_deviation` | close vs prior 50-bar mean/std, \|z\| >= 3 | toward the mean |
+| `volatility_spike` | 12-bar vol / preceding 100-bar vol >= 2.5 | none |
+| `potential_overreaction` | move z >= 4 within last 6 bars, 40-100% retraced | against the move |
+| `regime_transition` | ADX/DI trend vs range with hysteresis, confirmed 3 bars | none |
+| `correlation_breakdown` (pairs) | Fisher-z drop of 20-bar vs prior 100-bar return correlation >= 3, prior corr >= 0.6 | none |
+| `relative_strength` (vs benchmark) | 20-bar cumulative return difference / robust sigma, \|z\| >= 3 | with the outperformance |
+
+Artefact handling: quality gate (errors, stale, <150 bars => series skipped); gaps and
+session-open gaps excluded from 1-bar statistics; split days rejected, ex-dividend days
+flagged; zero-volume and thin-volume moves flagged; early-close volume baselines rejected;
+closing-bar volume flagged. Events can be rejected but stay visible.
+
+## Not available (no data yet; they never emit events)
+cross_exchange_arbitrage, etf_dislocation, funding_rate_anomaly, order_book_imbalance, lead_lag.
+
+## Ranking (`scanner/ranking.py`): heuristic ordering, not a probability
+Weighted mean (configurable) of: magnitude .25, trend alignment .15, momentum .10, volume .15,
+volatility stability .05, data quality .10, freshness .10, assumed costs .05, conflicts .05.
+Rejected when quality gate fails, evidence is a possible bad print, conflicts >= 3, or score < 35.

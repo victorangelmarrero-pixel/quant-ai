@@ -1,21 +1,24 @@
 # Project state
-**Phase 2: Market data: complete, awaiting user approval for Phase 3.**
+**Phase 3: Strategy engine + anomaly scanner v1: complete, awaiting user approval for Phase 4.**
+Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 
-## Done
-- Phase 1 committed (`5f6bb95`). Phase 2 adds `src/quant_ai/data/` (see ARCHITECTURE.md), `config/watchlist.toml`
-  (SPY, QQQ, NVDA, AAPL, BTC/USD, ETH/USD; 5m + 1d), `DataConfig`, CLI, and DATA_SOURCES.md (semantics, limits, corporate actions).
-- Deps added: duckdb 2.0.1, pyarrow 26.0.1, yfinance 1.7.0, ccxt 4.5.94 (all in `.venv`, listed in pyproject).
-- Tests: 42 deterministic passed; 2 live smoke tests passed (`pytest -m live`: Yahoo SPY 1d+5m, Kraken BTC/USD 1h). Ruff clean.
-- CLI run on full watchlist worked; second run served from cache (no network).
-- Added requirement (anomaly engine) documented in ARCHITECTURE/ROADMAP/DATA_SOURCES; not implemented.
+## Done in Phase 3
+- `indicators.py` (causal, vectorized), `strategies/` (trend, mean reversion, momentum, MTF), `anomaly/` (9 detectors,
+  quality gate, justification, 5 honest "unavailable" detectors), `scanner/` (config, state, ranking, scan, CLI).
+- Watchlist now 5m/1h/1d. Small real datasets cached (gitignored `data/`, ~1.5 MB). Real-data fixtures in `tests/fixtures/cache` (144 KB).
+- Tests: 137 deterministic passed, 2 live smoke passed (`pytest -m live`). Ruff clean. No Codex used (reserved for Phase 4 start).
+- Real-data scan findings fixed during the phase: age counted in wall-clock bars (now market-time); early-close volume baseline false positive (now rejected); MACD-histogram momentum design flaw (now MACD line); `expected_bar_starts` microsecond rounding bug; flash-crash "bad print" logic unreachable (now explicit wick path).
 
-## Known issues / limits
-- Kraken keeps only the latest 720 candles per timeframe; shortfall is reported (`history_shortfall`). 5m crypto history ~2.5 days.
-- Yahoo is unofficial; observed missing last two 5m bars on an early-close day. Trailing gaps within the stale tolerance are not flagged.
-- Pre/post-market, delistings, symbol changes, 4h equities: not supported. Ad-hoc market closures only caught via `unexpected_bars` (one hardcoded: 2025-01-09).
-- yfinance emits a pandas deprecation warning (upstream); harmless.
-- Rate limits are per process (no cross-process coordination). Single-writer assumption for DuckDB/Parquet.
-- Codex not used (no critical issue); REVIEW_LOG empty. Recommended Codex review before Phase 4: `calendar.py`, restatement logic in `service.py`.
+## Known limitations / methodological concerns
+- No multiple-testing control, significance calibration or out-of-sample validation yet: ~9 detectors x 18 series per scan will produce chance hits. Robust z of heavy-tailed returns is not a p-value. (Phase 4)
+- Correlation/relative-strength z use overlapping windows (overstated significance).
+- Strategy/detector parameters, stops/targets, ranking weights and cost assumptions (3/5/60 bps) are untuned guesses; costs are assumed, not measured (no quote data).
+- No news/earnings data: moves cannot be attributed; every price event carries that caveat.
+- Corporate actions only from the Yahoo daily series; same-day intraday ex-dividend/split events are invisible until the daily bar completes.
+- Yahoo drops trailing bars sometimes; Kraken 5m history ~2.5 days; crypto volume seasonality not modelled; other special sessions (e.g. pre-holiday) not modelled beyond early closes.
+- Scanner "incremental" = unchanged series skipped via cache; indicators recomputed on bounded windows; cross-series always recomputed.
+- Single process, one-shot; no background monitor, no local alert delivery yet (registry only).
 
 ## Next
-Phase 3: indicators (pure pandas/numpy), baseline strategies (trend, mean reversion, momentum), scanner. Needs no new heavy deps; decide TA-Lib (likely skip).
+Phase 4 start: targeted Codex audit (calendar logic, restatement logic, signal timing, look-ahead), then backtesting lab,
+walk-forward, Monte Carlo, FDR/multiple-testing control for detectors, benchmark comparison.

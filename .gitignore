@@ -8,6 +8,7 @@ __pycache__/
 !.env.example
 data/
 *.parquet
+!tests/fixtures/**/*.parquet
 *.duckdb
 *.log
 .DS_Store

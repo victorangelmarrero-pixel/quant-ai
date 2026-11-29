@@ -67,9 +67,7 @@ def test_latest_complete_bar_on_weekend_is_early_close_last_bar():
 
 def test_latest_complete_bar_mid_session_excludes_forming_bar():
     now = utc(2026, 11, 25, 15, 3)  # 10:03 ET, bar 10:00 forming
-    assert cal.latest_complete_bar_start(AssetClass.EQUITY, Timeframe.M5, now) == utc(
-        2026, 11, 25, 14, 55
-    )
+    assert cal.latest_complete_bar_start(AssetClass.EQUITY, Timeframe.M5, now) == utc(2026, 11, 25, 14, 55)
 
 
 def test_crypto_expected_and_latest():
@@ -77,6 +75,6 @@ def test_crypto_expected_and_latest():
         AssetClass.CRYPTO, Timeframe.M5, utc(2026, 1, 1, 0, 1), utc(2026, 1, 1, 0, 20)
     )
     assert [t.minute for t in idx] == [5, 10, 15, 20]
-    assert cal.latest_complete_bar_start(
-        AssetClass.CRYPTO, Timeframe.M5, utc(2026, 1, 1, 0, 12)
-    ) == utc(2026, 1, 1, 0, 5)
+    assert cal.latest_complete_bar_start(AssetClass.CRYPTO, Timeframe.M5, utc(2026, 1, 1, 0, 12)) == utc(
+        2026, 1, 1, 0, 5
+    )
