@@ -219,6 +219,33 @@ def test_train_selection_cannot_use_test_rows_and_walk_is_stitched():
     assert first["claim"]["verdict"] == NO_CLAIM
 
 
+def test_stitched_walk_forward_requires_complete_coverage_in_every_fold():
+    rows = [flat] * 28
+    rows[7:9] = [entry, (100, 125, 99, 110, 0)]
+    primary = market(rows, symbol="PRIMARY")
+    secondary = market([flat] * len(rows), symbol="SECONDARY")
+    strategy = TestGridStrategy(1)
+    options = dict(train_bars=6, test_bars=7, max_holding_bars=1, min_trades=1, block_size=1, random_trials=1)
+
+    complete = validate_strategy([primary, secondary], strategy, **options)["walk_forward"]
+    assert not complete["stitched"]["insufficient_sample"]
+    assert complete["stitched"]["sharpe"] is not None
+
+    gapped = replace(secondary, bars=secondary.bars.drop(index=[15, 16]))
+    walk = validate_strategy([primary, gapped], strategy, **options)["walk_forward"]
+    assert [fold["test"]["metrics"]["return_clock"]["coverage"] for fold in walk["windows"]] == [
+        1.0,
+        pytest.approx(6 / 7),
+        1.0,
+    ]
+    stitched = walk["stitched"]
+    assert stitched["return_clock"]["observed_periods"] == stitched["return_clock"]["expected_periods"]
+    assert stitched["return_clock"]["coverage"] == pytest.approx(6 / 7)
+    assert stitched["insufficient_sample"]
+    assert stitched["sharpe"] is None
+    assert [fold["bar_coverage"] for fold in walk["windows"]] == pytest.approx([1, 6 / 7, 1])
+
+
 def test_claim_gates_for_insufficient_negative_and_concentrated():
     result = run_backtest([market([entry, (100, 125, 99, 110, 0)])], Scripted())
     trade = result.trades[0]

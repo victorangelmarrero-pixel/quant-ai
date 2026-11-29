@@ -93,6 +93,97 @@ def test_close_exit_waits_until_open(predicate, reason):
     assert result.trades[0].holding_bars == 1
 
 
+def test_flat_by_session_close_uses_same_session_close_when_exit_open_is_missing():
+    bars = market([entry, (100, 105, 99, 104, 0), (106, 109, 105, 108, 0)]).bars
+    bars["ts"] = pd.DatetimeIndex(
+        ["2025-01-02 13:30", "2025-01-02 14:30", "2025-01-03 09:30"], tz="America/New_York"
+    ).tz_convert("UTC")
+    source = MarketSeries("TEST", AssetClass.EQUITY, Timeframe.H1, bars, price_basis=SPLIT_ADJUSTED)
+    session_end = pd.Timestamp("2025-01-02 16:00", tz="America/New_York")
+    cost = AssetCosts(half_spread_bps=50, slippage_bps=50, commission_usd=0.1)
+    options = dict(max_holding_bars=1, position_usd=20, costs=CostModel(equity=cost))
+
+    legacy = run_backtest([source], Scripted(), **options)
+    assert legacy.trades[0].exit_at == bars.ts.iloc[-1]
+    assert legacy.trades[0].exit_reason == "time_exit"
+
+    options["flat_by_session_close"] = True
+    before_close = run_backtest([source], Scripted(), as_of=session_end - pd.Timedelta(minutes=1), **options)
+    assert [fill.side for fill in before_close.fills] == ["buy"]
+    result = run_backtest([source], Scripted(), **options)
+    at_close = run_backtest([source], Scripted(), as_of=session_end, **options)
+    assert result.fills == at_close.fills
+    assert result.trades == at_close.trades
+    buy, sell = result.fills
+    assert buy.at == bars.ts.iloc[1]
+    assert sell.at == result.trades[0].exit_at == session_end
+    assert sell.phase == "close"
+    assert sell.raw_price == 104
+    assert sell.price == pytest.approx(102.96)
+    assert sell.fee == pytest.approx(0.1)
+    assert result.trades[0].exit_reason == "time_exit_session_forced"
+    assert at_close.ledger[-1].at == session_end
+    assert at_close.ledger[-1].market_value == 0
+    assert at_close.ledger[-1].equity == pytest.approx(100.192)
+    assert at_close.bar_coverage == pytest.approx(2 / 3)
+    assert not at_close.pending_orders
+
+
+@pytest.mark.parametrize("missing_exit_open", [False, True])
+def test_flat_by_session_close_preserves_available_scheduled_open(missing_exit_open):
+    bars = market([entry, (100, 103, 99, 102, 0), (103, 105, 102, 104, 0), (104, 107, 103, 106, 0)]).bars
+    bars["ts"] = pd.date_range("2025-01-02 12:30", periods=4, freq="h", tz="America/New_York").tz_convert(
+        "UTC"
+    )
+    scheduled_open = bars.ts.iloc[2]
+    if missing_exit_open:
+        bars = bars.drop(index=2)
+    source = MarketSeries("TEST", AssetClass.EQUITY, Timeframe.H1, bars, price_basis=SPLIT_ADJUSTED)
+    result = run_backtest(
+        [source],
+        Scripted(),
+        flat_by_session_close=True,
+        max_holding_bars=1,
+        costs=CostModel(equity=free),
+    )
+    sell = result.fills[-1]
+    if missing_exit_open:
+        assert sell.at == pd.Timestamp("2025-01-02 16:00", tz="America/New_York")
+        assert sell.raw_price == 106
+        assert sell.reason == "time_exit_session_forced"
+    else:
+        assert sell.at == scheduled_open
+        assert sell.raw_price == 103
+        assert sell.reason == "time_exit"
+
+
+@pytest.mark.parametrize("missing_final_bar", [False, True])
+def test_flat_by_session_close_uses_nyse_early_close(missing_final_bar):
+    bars = market([entry, (100, 105, 99, 104, 0), (104, 108, 103, 107, 0)]).bars
+    bars["ts"] = pd.DatetimeIndex(
+        ["2025-11-28 10:30", "2025-11-28 11:30", "2025-11-28 12:30"], tz="America/New_York"
+    ).tz_convert("UTC")
+    if missing_final_bar:
+        bars = bars.iloc[:-1]
+    source = MarketSeries("TEST", AssetClass.EQUITY, Timeframe.H1, bars, price_basis=SPLIT_ADJUSTED)
+    session_end = pd.Timestamp("2025-11-28 13:00", tz="America/New_York")
+    result = run_backtest(
+        [source], Scripted(), as_of=session_end, flat_by_session_close=True, costs=CostModel(equity=free)
+    )
+    trade = result.trades[0]
+    assert trade.exit_at == session_end
+    assert trade.holding_bars == (1 if missing_final_bar else 2)
+    assert trade.exit_reason == "time_exit_session_forced"
+    assert result.fills[-1].raw_price == (104 if missing_final_bar else 107)
+
+
+def test_flat_by_session_close_is_ignored_for_crypto():
+    rows = [entry, flat, flat]
+    assert simulate(rows, max_holding_bars=1, flat_by_session_close=True) == simulate(
+        rows, max_holding_bars=1
+    )
+
+
 def test_reserve_and_adversarial_sizing():
     capital = CapitalConfig(max_position_pct_of_equity=100, min_cash_reserve_pct=70)
     result = simulate([entry, flat], capital=capital, position_usd=1e200)

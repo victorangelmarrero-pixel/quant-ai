@@ -7,6 +7,11 @@
 - Resume: `nohup caffeinate -i scripts/run_tier1.sh >/dev/null 2>&1 &` (safe to repeat; completed series skipped).
 Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 
+## Backtest corrections
+
+- Stitched walk-forward metrics use the minimum test-fold bar coverage and report each fold's coverage.
+- The opt-in `flat_by_session_close` exits remaining equity and ETF positions at the NYSE calendar close, including early closes. Forced fills use the last completed same-session bar's close and standard costs. Crypto ignores the flag.
+
 ## Done in Phase 3
 - `indicators.py` (causal, vectorized), `strategies/` (trend, mean reversion, momentum, MTF), `anomaly/` (9 detectors,
   quality gate, justification, 5 honest "unavailable" detectors), `scanner/` (config, state, ranking, scan, CLI).

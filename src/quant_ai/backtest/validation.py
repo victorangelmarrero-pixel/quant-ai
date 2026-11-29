@@ -313,7 +313,10 @@ def validate_strategy(
     label=SYNTHETIC,
     **engine_options,
 ):
-    """Train-only predeclared selection. Validation is diagnostic. Final test gates the claim."""
+    """Train-only predeclared selection. Final test gates the claim.
+
+    Stitched walk-forward metrics use the minimum bar coverage across test folds.
+    """
     capital = capital or CapitalConfig()
     if label not in {SYNTHETIC, HISTORICAL}:
         raise ValueError("invalid provenance label")
@@ -434,6 +437,7 @@ def validate_strategy(
             {
                 "train": describe(window_train, None),
                 "test": describe(window_test, tested),
+                "bar_coverage": tested.bar_coverage,
                 "params_selected_on_train": candidate.params_dict(),
             }
         )
@@ -456,6 +460,7 @@ def validate_strategy(
             ledger=stitched_ledger,
             risk_marks=[row for part in walk_results for row in part.risk_marks],
             expected_return_times=tuple(at for part in walk_results for at in part.expected_return_times),
+            bar_coverage=min(part.bar_coverage for part in walk_results),
             trades=[t for result in walk_results for t in result.trades],
             asset_classes=tuple(sorted({asset for result in walk_results for asset in result.asset_classes})),
         )

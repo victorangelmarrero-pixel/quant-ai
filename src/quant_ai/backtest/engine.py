@@ -22,7 +22,7 @@ from quant_ai.backtest.leverage_math import (
     stop_within_liquidation_buffer,
 )
 from quant_ai.config import INSTRUMENT_RULES, CapitalConfig
-from quant_ai.data.calendar import NY, bar_end_times, completed_bars, expected_bar_starts
+from quant_ai.data.calendar import NY, bar_end_times, completed_bars, expected_bar_starts, session_bounds
 from quant_ai.data.models import AssetClass, Timeframe
 from quant_ai.data.validation import utc_timestamps, validate_ohlcv
 from quant_ai.risk import EdgeEvidence, EvidenceStatus, PortfolioState, PositionExposure, RiskEngine
@@ -319,6 +319,7 @@ def run_backtest(
     position_usd: float | None = None,
     risk_pct: float | None = None,
     max_holding_bars: int = 24,
+    flat_by_session_close: bool = False,
     max_cost_to_reward: float | None = DEFAULT_COST_TO_REWARD,
     as_of: datetime | None = None,
     trade_start: datetime | None = None,
@@ -341,6 +342,13 @@ def run_backtest(
     Execution at a missing next expected open cannot be reconstructed: cancel the entry.
     Open positions and unfilled orders are reported at cutoff without artificial liquidation.
     Intrabar fills carry the bar-close timestamp because the precise fill time is unknown.
+
+    With flat_by_session_close, liquidate remaining US-session positions at the
+    NYSE calendar close (including early closes), using the last completed
+    same-session bar's close and normal execution costs. A missed scheduled
+    exit open waits for this fallback unless a bracket closes the position.
+    Replay without an as_of cutoff includes the close of the final observed
+    session. Crypto ignores the flag.
     """
     if capital is None and risk_engine is not None:
         try:
@@ -409,6 +417,10 @@ def run_backtest(
         )
     opens, closes, actions = defaultdict(list), defaultdict(list), defaultdict(list)
     entitlement_opens, payments = defaultdict(list), defaultdict(list)
+    session_markets = {
+        s.symbol for s in markets.values() if flat_by_session_close and s.asset_class.is_us_session
+    }
+    session_closes = defaultdict(list)
     expected_returns = set()
     expected_count = observed_count = 0
     observed_opens = {s.symbol: s.execution_opens(as_of) for s in series}
@@ -445,9 +457,15 @@ def run_backtest(
         ):
             raise ValueError(f"{symbol}: raw split series is unsupported")
         if len(execution):
-            schedule = expected_bar_starts(
-                s.asset_class, s.timeframe, execution.ts.iloc[0], execution.ts.iloc[-1]
-            )
+            schedule_end = execution.ts.iloc[-1]
+            if symbol in session_markets:
+                for day in execution.ts.dt.tz_convert(NY).dt.date.unique():
+                    _, session_end = session_bounds(day)
+                    if as_of is None or session_end <= as_of:
+                        session_closes[session_end].append(symbol)
+                        # Count missing final bars even if a forced fill adds a closing ledger row.
+                        schedule_end = max(schedule_end, session_end)
+            schedule = expected_bar_starts(s.asset_class, s.timeframe, execution.ts.iloc[0], schedule_end)
             contiguous[symbol] = pd.DatetimeIndex(execution.ts).isin(schedule)
             slots = schedule.get_indexer(execution.ts)
             contiguous[symbol][1:] = slots[1:] - slots[:-1] == 1
@@ -534,7 +552,7 @@ def run_backtest(
     receivables = {}
     positions: dict[str, Position] = {}
     entries: dict[str, Entry] = {}
-    exits: dict[str, str] = {}
+    exits: dict[str, tuple[datetime, str]] = {}
     marks: dict[str, float] = {}
     mark_times: dict[str, datetime] = {}
     entitlements: dict[tuple[str, datetime], Position] = {}
@@ -555,7 +573,7 @@ def run_backtest(
     def quote(symbol, at, side, shares, raw, reason, *, liquidation_fee=0):
         cost = asset_costs[symbol]
         price = cost.price(raw, 1 if side == "buy" else -1)
-        phase = "close" if reason in {"stop", "target", "liquidation"} else "open"
+        phase = "close" if reason in {"stop", "target", "liquidation", "time_exit_session_forced"} else "open"
         return Fill(
             symbol, at, side, shares, raw, price, cost.fee(shares * price) + liquidation_fee, reason, phase
         )
@@ -907,6 +925,7 @@ def run_backtest(
         | entitlement_opens.keys()
         | payments.keys()
         | funding_times
+        | session_closes.keys()
     ):
         closing = closes.get(at, ())
         opening = opens.get(at, ())
@@ -976,7 +995,11 @@ def run_backtest(
                     sell(symbol, at, *bracket_exit)
                     if active:
                         record(at, risk=True, bar_day=closing_day)
-        if risk_engine is not None and active and closing:
+        session_exits = [symbol for symbol in session_closes.get(at, ()) if symbol in positions]
+        for symbol in session_exits:
+            # A close mark is already available for every held symbol at the session boundary.
+            sell(symbol, at, marks[symbol], "time_exit_session_forced")
+        if risk_engine is not None and active and (closing or session_exits):
             record(at, committed=period_committed, bar_day=closing_day)
         if risk_engine is not None:
             day = at.tz_convert(NY).date()
@@ -994,7 +1017,7 @@ def run_backtest(
                     sell(symbol, at, forced_price, "liquidation_funding")
                     liquidated.add(symbol)
                     record(at, risk=True)
-        if active and closing and risk_engine is None:
+        if active and (closing or session_exits) and risk_engine is None:
             record(at, committed=period_committed)
         elif active and (actions.get(at) or payments.get(at) or at in funding_times):
             record(at, risk=True, bar_day=closing_day)
@@ -1003,12 +1026,14 @@ def run_backtest(
                 continue
             row = features[symbol].iloc[i]
             if symbol in positions:
+                if symbol in session_markets and symbol in exits:
+                    continue
                 close_exit = (
                     row["exit_long"] if positions[symbol].bracket.direction > 0 else row["exit_short"]
                 )
                 if close_exit or positions[symbol].bars >= max_holding_bars:
                     reason = "strategy_exit" if close_exit else "time_exit"
-                    exits[symbol] = reason
+                    exits[symbol] = (at, reason)
                     result.audit.append(Audit(at, symbol, "order", reason))
                 elif exit_policy is not None:
                     pos = positions[symbol]
@@ -1052,6 +1077,7 @@ def run_backtest(
             if (
                 symbol in positions
                 or symbol in liquidated
+                or symbol in session_exits
                 or not (row["long_entry"] or (allow_short and row["short_entry"]))
             ):
                 continue
@@ -1101,8 +1127,9 @@ def run_backtest(
                 bracket_exit = (
                     _bracket_exit(bar, positions[symbol].bracket, opening=True) if brackets_enabled else None
                 )
-                if bracket_exit or symbol in exits:
-                    sell(symbol, at, *(bracket_exit or (bar.open, exits[symbol])))
+                scheduled_at, reason = exits.get(symbol, (None, None))
+                if bracket_exit or (reason and (symbol not in session_markets or scheduled_at == at)):
+                    sell(symbol, at, *(bracket_exit or (bar.open, reason)))
                     record(at, risk=True)
         for symbol, i, bar in opening:
             bracket = entries.pop(symbol, None)
