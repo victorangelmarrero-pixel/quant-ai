@@ -22,3 +22,14 @@ Mark-price history was not found documented for any free source above; research 
 1. Phase 4D leverage simulations continue to treat funding as a scenario grid (labelled hypothetical), which needs no external data.
 2. If you want real funding statistics, the least-risk path is a small, clearly bounded pull of Kraken Futures funding history (public, documented), after you confirm you are comfortable with its terms for a Puerto Rico resident; Hyperliquid is a second candidate. Both need terms review first. I will not download any until you say so.
 3. Binance stays blocked until the Vision terms are read and accepted by you.
+
+## Addendum 2026-11-29: official-doc check of no-key public endpoints (no data downloaded)
+Only documentation was read. Nothing was requested from these endpoints, no account or key was created, and **eligibility for a Puerto Rico resident to USE the data/services is UNVERIFIED for all three** (data-access terms and trading eligibility are separate questions; do not bypass any restriction).
+
+| Source | Endpoint (official docs) | Auth | Gives | Not stated in docs (UNVERIFIED) |
+|---|---|---|---|---|
+| Deribit | `public/get_funding_rate_history` ([docs](https://docs.deribit.com/api-reference/market-data/public-get_funding_rate_history)); params `instrument_name` (e.g. `BTC-PERPETUAL`), `start_timestamp`, `end_timestamp` (ms) | none ("public methods") | hourly `interest_1h`, `interest_8h`, `index_price`, `prev_index_price` | max range per call, rate limit, history depth. Only BTC/ETH-type perps; also has public candles (`get_tradingview_chart_data`) not yet checked |
+| Kraken Futures | `GET https://futures.kraken.com/derivatives/api/v3/historical-funding-rates?symbol=PF_BTCUSD` ([docs](https://docs.kraken.com/api-reference/historical-funding-rates/historical-funding-rates)) | none per spec (empty `security`) | ascending `fundingRate`, `relativeFundingRate` per period | history depth, rate limits. Kraken Futures availability to US/PR persons is a known restriction question (UNVERIFIED) |
+| Hyperliquid | `POST https://api.hyperliquid.xyz/info` with `type: fundingHistory`, `coin`, `startTime`, `endTime` ([docs](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint/perpetuals)) | none | funding history per coin; separate candle endpoint | max records, depth (a vendor page claims ~60 days; unconfirmed), rate-limit weights; US-person terms UNVERIFIED |
+
+Recommendation unchanged: the research engine already models perp funding as HYPOTHETICAL scenarios (`backtest/carry.py`); real funding history would only calibrate those scenarios. Pulling one of the above requires you to read its terms for a Puerto Rico resident first; I will not download until you say which, if any, is acceptable. Coinbase spot candles (already running) carry no funding data.
