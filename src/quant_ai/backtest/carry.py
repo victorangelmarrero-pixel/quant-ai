@@ -3,9 +3,9 @@
 from datetime import timedelta
 from math import ceil
 
-from quant_ai.data.calendar import bar_end, expected_bar_starts
+from quant_ai.data.calendar import expected_bar_starts
 
-CARRY_MODEL = "elapsed-borrow-utc-funding-v1"
+CARRY_MODEL = "elapsed-borrow-utc-funding-v2"
 YEAR_SECONDS = 365 * 86400
 
 
@@ -18,16 +18,16 @@ def funding_charge(notional, rules, side):
 
 
 def planned_carry_fraction(rules, leverage, side, asset, timeframe, start, holding_bars):
-    """Plan against elapsed borrowing and an adverse fixed funding scenario."""
+    """Budget elapsed borrowing through the scheduled exit open and adverse funding."""
     if rules.instrument_type == "margin":
         step = timedelta(seconds=timeframe.seconds)
         if asset.is_us_session:
             horizon = start + max(timedelta(days=7), step * holding_bars * 3)
             clock = expected_bar_starts(asset, timeframe, start, horizon)
-            while len(clock) < holding_bars:
+            while len(clock) <= holding_bars:
                 horizon += horizon - start
                 clock = expected_bar_starts(asset, timeframe, start, horizon)
-            end = bar_end(asset, timeframe, clock[holding_bars - 1])
+            end = clock[holding_bars]
         else:
             end = start + step * holding_bars
         return borrow_charge(1 - 1 / leverage, rules, (end - start).total_seconds())

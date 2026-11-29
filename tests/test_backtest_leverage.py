@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 from test_backtest_engine import Scripted, entry, flat, free, market
 
+from quant_ai.backtest.carry import planned_carry_fraction
 from quant_ai.backtest.costs import CostModel
 from quant_ai.backtest.engine import run_backtest
 from quant_ai.backtest.leverage import (
@@ -28,6 +29,7 @@ from quant_ai.backtest.optimizer import (
     optimize_leverage,
 )
 from quant_ai.config import INSTRUMENT_RULES, CapitalConfig, LeverageConfig
+from quant_ai.data.calendar import expected_bar_starts
 from quant_ai.data.models import AssetClass, Timeframe
 
 CAP = CapitalConfig(min_cash_reserve_pct=0, max_position_pct_of_equity=100, max_trades_per_day=24)
@@ -148,6 +150,44 @@ def test_margin_borrow_amount_includes_elapsed_weekend():
     )
     assert result.trades[0].borrow == pytest.approx(20 * 0.365 * 3 / 365)
     assert result.risk_marks[-1].equity == pytest.approx(100 - 0.06)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "days"),
+    [("2025-01-02", "2025-01-06", 3), ("2025-01-16", "2025-01-21", 4)],
+)
+def test_planned_margin_carry_covers_scheduled_exit_open(start, end, days):
+    class NarrowStop(Scripted):
+        def compute(self, df):
+            return super().compute(df).assign(stop_dist=5.0)
+
+    source = market([entry, flat, flat], AssetClass.EQUITY)
+    clock = expected_bar_starts(
+        source.asset_class,
+        source.timeframe,
+        pd.Timestamp(start, tz="UTC"),
+        pd.Timestamp(end, tz="UTC") + pd.Timedelta(days=1),
+    )
+    source = replace(source, bars=source.bars.assign(ts=clock))
+    rules = INSTRUMENT_RULES["margin"]
+    result = run_leveraged(
+        [source],
+        NarrowStop(),
+        config=CONFIG,
+        multiplier=2,
+        instrument_type="margin",
+        rules=rules,
+        costs=COSTS,
+        capital=CAP,
+        position_usd=20,
+        max_holding_bars=1,
+    )
+    planned = 40 * planned_carry_fraction(rules, 2, 1, source.asset_class, source.timeframe, clock[1], 1)
+    assert result.trades, (result.rejections, result.audit)
+    assert result.trades[0].exit_reason == "time_exit"
+    assert result.fills[-1].at == clock[2]
+    assert result.trades[0].borrow == pytest.approx(20 * 0.12 * days / 365)
+    assert planned == pytest.approx(result.trades[0].borrow)
 
 
 def test_daily_reset_known_answer_and_drag():
