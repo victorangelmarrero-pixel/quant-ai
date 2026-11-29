@@ -10,6 +10,7 @@ from quant_ai.backtest.engine import RAW, SPLIT_ADJUSTED, run_backtest
 from quant_ai.backtest.leverage_math import SimulationTerms
 from quant_ai.backtest.metrics import equity_returns, summarize
 from quant_ai.config import INSTRUMENT_RULES, InstrumentRules, LeverageConfig
+from quant_ai.data.calendar import expected_bar_starts
 from quant_ai.data.models import AssetClass, Timeframe
 
 HISTORICAL_PATH = "HISTORICAL PATH (cached data, survivorship-biased)"
@@ -150,10 +151,22 @@ def _path_inputs(markets, start, end):
     return frames
 
 
-def ruin_bootstrap(markets, strategy, *, config, seed=0, _portfolio_statistics=False, **options):
+def ruin_bootstrap(
+    markets, strategy, *, config, seed=0, _portfolio_statistics=False, source_max_bars=None, **options
+):
     """Re-simulate exchangeable synchronized OHLC ratio blocks, including prior-close gaps."""
     market_frames = _path_inputs(markets, options.pop("trade_start", None), options.pop("as_of", None))
     options.pop("entry_cutoffs", None)
+    source_counts = [len(f) for f in market_frames]
+    if _portfolio_statistics and all(source_counts):
+        shared = pd.DatetimeIndex(market_frames[0].ts)
+        for frame in market_frames[1:]:
+            shared = shared.intersection(frame.ts)
+        if source_max_bars is not None:
+            shared = shared[-source_max_bars:]
+        market_frames = [f[f.ts.isin(shared)].reset_index(drop=True) for f in market_frames]
+    elif source_max_bars is not None:
+        market_frames = [f.tail(source_max_bars).reset_index(drop=True) for f in market_frames]
     n = len(market_frames[0])
     warmup = strategy.warmup_bars
     length = warmup + config.ruin_horizon_bars
@@ -165,6 +178,9 @@ def ruin_bootstrap(markets, strategy, *, config, seed=0, _portfolio_statistics=F
         "definition": "equity at or below the floor, or any shortfall beyond collateral",
         "horizon_bars": config.ruin_horizon_bars,
         "source_bars": n,
+        "source_start": market_frames[0].ts.iloc[0] if n else None,
+        "source_end": market_frames[0].ts.iloc[-1] if n else None,
+        "source_rows_before_alignment": source_counts,
         "samples": 0,
         "requested_samples": config.bootstrap_samples,
         "block_bars": block,
@@ -174,6 +190,17 @@ def ruin_bootstrap(markets, strategy, *, config, seed=0, _portfolio_statistics=F
     }
     if n < max(length, 2 * block + 1) or any(not market_frames[0].ts.equals(f.ts) for f in market_frames):
         return report | {"status": "insufficient aligned sample"}
+    clock = market_frames[0].ts.iloc[:length]
+    if _portfolio_statistics:
+        start, end = market_frames[0].ts.iloc[[0, -1]]
+        clock = expected_bar_starts(markets[0].asset_class, markets[0].timeframe, start, end)
+        for market in markets[1:]:
+            clock = clock.intersection(expected_bar_starts(market.asset_class, market.timeframe, start, end))
+        report["resampling_clock"] = "first consecutive expected starts on the common market calendar"
+        report["source_clock_coverage"] = n / len(clock) if len(clock) else 0.0
+        if len(clock) < length:
+            return report | {"status": "insufficient aligned calendar"}
+        clock = pd.Series(clock[:length])
     columns = ["open", "high", "low", "close"]
     arrays = [
         f[columns].to_numpy(dtype=float)[1:] / f.close.to_numpy(dtype=float)[:-1, None] for f in market_frames
@@ -183,6 +210,9 @@ def ruin_bootstrap(markets, strategy, *, config, seed=0, _portfolio_statistics=F
     )
     indices = (windows[:, :, None] + np.arange(block)).reshape(config.bootstrap_samples, -1)[:, :length]
     ruin, terminal, drawdowns, liquidations, filled = [], [], [], [], []
+    expected = options.get("_position_overrides", {})
+    executed = {symbol: [] for symbol in expected}
+    full_basket, matched_weights = [], []
     for draw in indices:
         paths = []
         for market, frame, ratios in zip(markets, market_frames, arrays, strict=True):
@@ -191,7 +221,7 @@ def ruin_bootstrap(markets, strategy, *, config, seed=0, _portfolio_statistics=F
             sample = frame.iloc[draw + 1].reset_index(drop=True).copy()
             sample[columns] = sampled * previous[:, None]
             sample["volume"] = sample["volume"] * frame.close.to_numpy()[draw] / previous
-            sample["ts"] = frame.ts.iloc[:length]
+            sample["ts"] = clock.to_numpy()
             sample[["dividend", "split_ratio"]] = np.nan
             paths.append(replace(market, bars=sample, daily_actions=None, split_vintage=()))
         try:
@@ -209,6 +239,10 @@ def ruin_bootstrap(markets, strategy, *, config, seed=0, _portfolio_statistics=F
             drawdowns.append(1.0)
             liquidations.append(False)
             filled.append(False)
+            full_basket.append(False)
+            matched_weights.append(False)
+            for weights in executed.values():
+                weights.append(0.0)
             terminal.append(-options["capital"].starting_capital_usd if "capital" in options else -100)
             continue
         risk = result.risk_marks
@@ -216,7 +250,23 @@ def ruin_bootstrap(markets, strategy, *, config, seed=0, _portfolio_statistics=F
             equity = np.array([result.starting_capital, *(mark.equity for mark in risk)])
             drawdowns.append(float((1 - equity / np.maximum.accumulate(equity)).max()))
             liquidations.append(bool(getattr(result, "liquidation_count", 0)))
-            filled.append(any(fill.reason in {"entry", "participation_reduced"} for fill in result.fills))
+            multiplier = (
+                1 if options.get("instrument_type") in {"spot", "leveraged_etf"} else result.multiplier
+            )
+            sizes = {}
+            for fill in result.fills:
+                if fill.symbol not in sizes:
+                    sizes[fill.symbol] = fill.shares * fill.raw_price / multiplier
+            filled.append(bool(sizes))
+            full_basket.append(bool(expected) and all(symbol in sizes for symbol in expected))
+            matched_weights.append(
+                full_basket[-1]
+                and all(
+                    abs(sizes[symbol] - amount) <= 0.05 * amount + 1e-9 for symbol, amount in expected.items()
+                )
+            )
+            for symbol, weights in executed.items():
+                weights.append(sizes.get(symbol, 0.0) / result.starting_capital)
         got_ruin = getattr(result, "ruin", False) or any(
             mark.equity <= result.starting_capital * config.ruin_floor for mark in risk
         )
@@ -235,8 +285,30 @@ def ruin_bootstrap(markets, strategy, *, config, seed=0, _portfolio_statistics=F
                 "max_drawdown_p95": float(np.quantile(drawdowns, 0.95)),
                 "resampled_liquidation_fraction": float(np.mean(liquidations)),
                 "fill_path_fraction": float(np.mean(filled)),
+                "full_basket_fill_rate": float(np.mean(full_basket)),
+                "executed_weights": {symbol: float(np.mean(weights)) for symbol, weights in executed.items()},
+                "weight_tolerance_fraction": 0.05,
+                "tail_by_execution": {
+                    name: _conditional_tail(terminal, ruin, drawdowns, liquidations, matched_weights, matched)
+                    for name, matched in (("matched_basket", True), ("changed_basket", False))
+                },
             }
             if _portfolio_statistics
             else {}
         )
     )
+
+
+def _conditional_tail(terminal, ruin, drawdowns, liquidations, matched_weights, matched):
+    selected = np.asarray(matched_weights, dtype=bool) == matched
+    return {
+        "samples": int(selected.sum()),
+        "terminal_pnl_cvar_05_usd": expected_shortfall(np.asarray(terminal)[selected]),
+        "resampled_ruin_fraction": float(np.mean(np.asarray(ruin)[selected])) if selected.any() else None,
+        "max_drawdown_p95": float(np.quantile(np.asarray(drawdowns)[selected], 0.95))
+        if selected.any()
+        else None,
+        "resampled_liquidation_fraction": float(np.mean(np.asarray(liquidations)[selected]))
+        if selected.any()
+        else None,
+    }

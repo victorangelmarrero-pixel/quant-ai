@@ -337,7 +337,7 @@ def test_intraday_daily_action_feed_reconciles_post_split_overlap_once(equity_sv
 
 def test_equity_service_rejects_unsupported_calendar_before_fetch(equity_svc):
     service, _, prov, item, clock = equity_svc
-    clock[0] = utc(2021, 6, 18, 21)
+    clock[0] = utc(2000, 1, 2, 21)
     result = service.update(item, Timeframe.D1, lookback_days=2)
     assert result.status == "error" and "unsupported_calendar" in result.report.codes()
     assert prov.calls == []
@@ -426,3 +426,89 @@ def test_staging_files_are_distinct_and_cleaned_on_failure(svc, monkeypatch):
             store.replace("fake", ITEM.symbol, tf, data)
     assert staging[0] != staging[1] and not any(t.exists() for t in staging)
     assert path.read_bytes() == before
+
+
+def test_persist_yahoo_daily_accepts_actions_outside_cached_span(equity_svc):
+    service, store, provider, item, _ = equity_svc
+    dates = [utc(2025, 7, day, 13, 30) for day in (15, 16, 17, 18, 21)]
+    raw = make_bars(dates)
+    raw.loc[0, "dividend"] = 0.25
+    raw.loc[1, "split_ratio"] = 4.0
+    raw.loc[4, "dividend"] = 0.5
+    tf = Timeframe.D1
+    previous = raw.iloc[2:4]
+    store.upsert(provider.id, item.symbol, tf, service._tag(previous, provider, item, tf, utc(2025, 7, 19)))
+
+    summary, report = service.persist_segment(item, tf, raw, start=dates[0], end=utc(2025, 7, 22))
+
+    assert report.ok and summary[0] == len(raw)
+    pd.testing.assert_frame_equal(
+        store.read(provider.id, item.symbol, tf, relabel=False)[raw.columns],
+        raw,
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "old_value", "new_value"),
+    [
+        ("split_ratio", 2.0, 4.0),
+        ("split_ratio", float("nan"), 2.0),
+        ("split_ratio", 2.0, float("nan")),
+        ("dividend", 0.5, 0.25),
+        ("dividend", float("nan"), 0.5),
+        ("dividend", 0.5, float("nan")),
+        ("close", 110.2, 110.4),
+    ],
+)
+def test_persist_yahoo_daily_rejects_overlap_restatement(equity_svc, field, old_value, new_value):
+    service, store, provider, item, _ = equity_svc
+    at = utc(2025, 7, 17, 13, 30)
+    previous = make_bars([at])
+    if field == "close":
+        previous.loc[0, ["open", "high", "low"]] = [110.0, 111.0, 109.0]
+    previous.loc[0, field] = old_value
+    tf = Timeframe.D1
+    store.upsert(provider.id, item.symbol, tf, service._tag(previous, provider, item, tf, utc(2025, 7, 19)))
+    path = store.path(provider.id, item.symbol, tf)
+    stored_bytes = path.read_bytes()
+    raw = previous.copy()
+    raw.loc[0, field] = new_value
+
+    summary, report = service.persist_segment(item, tf, raw, start=at, end=utc(2025, 7, 18))
+
+    assert summary is None and report.codes() == {"restatement_requires_reconciliation"}
+    assert path.read_bytes() == stored_bytes
+
+
+@pytest.mark.parametrize("change", [None, "changed_split", "first_session_dividend"])
+def test_persist_yahoo_intraday_ignores_only_actions_before_cached_session(equity_svc, change):
+    service, store, provider, item, _ = equity_svc
+    tf = Timeframe.M5
+    older, first, split = (utc(2025, 7, day, 13, 30) for day in (16, 17, 18))
+    first_intraday = first.replace(minute=35) if change == "first_session_dividend" else first
+    existing = make_bars([first_intraday, split])
+    store.upsert(provider.id, item.symbol, tf, service._tag(existing, provider, item, tf, utc(2025, 7, 19)))
+    store.remember_series_actions(provider.id, item.symbol, tf, {split.isoformat(): {"split_ratio": 2.0}})
+    daily = make_bars([older, first, split])
+    daily.loc[0, "dividend"] = 0.25
+    daily.loc[2, "split_ratio"] = 4.0 if change == "changed_split" else 2.0
+    if change == "first_session_dividend":
+        daily.loc[1, "dividend"] = 0.5
+    store.upsert(
+        provider.id,
+        item.symbol,
+        Timeframe.D1,
+        service._tag(daily, provider, item, Timeframe.D1, utc(2025, 7, 20)),
+    )
+    incoming = make_bars([older])
+    summary, report = service.persist_segment(item, tf, incoming, start=older, end=first)
+
+    if change:
+        assert summary is None and "restatement_requires_reconciliation" in report.codes()
+        assert store.series_summary(provider.id, item.symbol, tf)[0] == 2
+    else:
+        assert report.ok and summary[0] == 3
+        # After the older session becomes part of the cache, repeating the
+        # same acquisition must still accept the now-reconciled action.
+        summary, report = service.persist_segment(item, tf, incoming, start=older, end=first)
+        assert report.ok and summary[0] == 3

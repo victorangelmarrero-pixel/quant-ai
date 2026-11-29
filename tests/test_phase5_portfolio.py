@@ -100,6 +100,7 @@ def candidate(symbol, key, style, *, edge=0.03, size=25, timeframe=Timeframe.H1,
             "idempotency_key": key,
             "style": style,
             "timeframe": timeframe,
+            "data_as_of": GOOD.data_as_of.replace(hour=0) if timeframe is Timeframe.D1 else GOOD.data_as_of,
             "assumed_edge_bps": assumed,
             "collateral_usd": 100,
             "cluster": "A",
@@ -170,8 +171,10 @@ def test_completed_return_correlation_future_rows_cannot_change_past():
     pd.testing.assert_series_equal(orig, other)
     corr = correlate({"A": orig, "B": other, "C": -orig}, at, window=30, threshold=0.7)
     assert corr.clusters == {"A": "A", "B": "A", "C": "A"}
-    assert corr.matrix[0, 1] == pytest.approx(1)
-    assert corr.matrix[0, 2] == pytest.approx(-1)
+    overlap = corr.overlap[0, 1]
+    assert overlap == 30
+    assert corr.matrix[0, 1] == pytest.approx(overlap / (overlap + 10))
+    assert corr.matrix[0, 2] == pytest.approx(-overlap / (overlap + 10))
     assert np.linalg.eigvalsh(corr.matrix).min() >= -1e-12
 
 

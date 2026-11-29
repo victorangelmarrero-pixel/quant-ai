@@ -2,6 +2,7 @@
 
 from quant_ai.risk.engine import RiskEngine
 from quant_ai.risk.models import (
+    EdgeEvidence,
     EvidenceStatus,
     OrderProposal,
     PortfolioState,
@@ -11,6 +12,7 @@ from quant_ai.risk.models import (
 )
 
 __all__ = [
+    "EdgeEvidence",
     "EvidenceStatus",
     "OrderProposal",
     "PortfolioState",

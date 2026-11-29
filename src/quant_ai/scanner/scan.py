@@ -99,7 +99,15 @@ def load_context(
     store: MarketStore, item: WatchlistItem, tf: Timeframe, now: datetime, cfg: ScannerConfig
 ) -> SeriesContext | None:
     venue = item.provider
-    df = store.read(venue, item.symbol, tf, now=now, asset_class=item.asset_class)
+    df = store.read(
+        venue,
+        item.symbol,
+        tf,
+        end=now,
+        relabel=False,
+        columns=BAR_COLUMNS,
+        limit=cfg.window_bars[tf.value] + 1,
+    )
     if df.empty:
         return None
     try:

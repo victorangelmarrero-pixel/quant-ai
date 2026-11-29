@@ -213,7 +213,7 @@ def rolling_corr(a: pd.Series, b: pd.Series, n: int = 50, min_periods: int | Non
 
 
 def corwin_schultz_spread(high: pd.Series, low: pd.Series) -> pd.Series:
-    """Two-bar Corwin–Schultz full-spread proxy as a fraction; negative estimates floor at zero."""
+    """Two-bar full-spread proxy. Disjoint price ranges leave the estimate unavailable."""
     valid = (high >= low) & (low > 0) & np.isfinite(high) & np.isfinite(low)
     high, low = high.where(valid), low.where(valid)
     squared_range = np.log(high / low) ** 2
@@ -221,4 +221,5 @@ def corwin_schultz_spread(high: pd.Series, low: pd.Series) -> pd.Series:
     gamma = np.log(high.rolling(2).max() / low.rolling(2).min()) ** 2
     denominator = 3 - 2 * np.sqrt(2)
     alpha = (np.sqrt(2 * beta) - np.sqrt(beta)) / denominator - np.sqrt(gamma / denominator)
-    return 2 * np.tanh(alpha.clip(lower=0) / 2)
+    overlapping = (low <= high.shift()) & (high >= low.shift())
+    return (2 * np.tanh(alpha.clip(lower=0) / 2)).where(overlapping)

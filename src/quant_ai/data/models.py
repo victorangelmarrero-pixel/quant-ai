@@ -16,11 +16,14 @@ class Timeframe(StrEnum):
     M15 = "15m"
     H1 = "1h"
     H4 = "4h"
+    H6 = "6h"
     D1 = "1d"
 
     @property
     def seconds(self) -> int:
-        return {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400}[self.value]
+        return {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "6h": 21600, "1d": 86400}[
+            self.value
+        ]
 
 
 class AssetClass(StrEnum):
@@ -59,6 +62,8 @@ class WatchlistItem(BaseModel):
     asset_class: AssetClass
     provider: str
     timeframes: list[Timeframe] = Field(min_length=1)
+    tags: tuple[str, ...] = ()
+    leverage_multiple: int | None = Field(None, ge=2, strict=True)
 
 
 class Watchlist(BaseModel):

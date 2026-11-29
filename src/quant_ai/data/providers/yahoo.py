@@ -19,11 +19,23 @@ from quant_ai.data.models import BAR_COLUMNS, AssetClass, DataClass, Timeframe
 from quant_ai.data.providers.base import (
     PermanentProviderError,
     ProviderCaps,
+    RateLimitError,
     TimeframeLimit,
     TransientProviderError,
 )
 
 _INTERVAL = {"1m": "1m", "5m": "5m", "15m": "15m", "1h": "1h", "1d": "1d"}
+# Bulk acquisition leaves headroom inside Yahoo's rolling retention windows.
+HOURLY_LOOKBACK_DAYS = 700
+FIVE_MINUTE_LOOKBACK_DAYS = 55
+ONE_MINUTE_LOOKBACK_DAYS = 25
+ONE_MINUTE_REQUEST_DAYS = 7
+ACQUISITION_LIMITS = {
+    Timeframe.H1: TimeframeLimit(HOURLY_LOOKBACK_DAYS, 365),
+    Timeframe.M5: TimeframeLimit(FIVE_MINUTE_LOOKBACK_DAYS, 30),
+    Timeframe.M1: TimeframeLimit(ONE_MINUTE_LOOKBACK_DAYS, ONE_MINUTE_REQUEST_DAYS),
+}
+
 CAPS = ProviderCaps(
     asset_classes=frozenset({AssetClass.EQUITY, AssetClass.ETF}),
     timeframes={
@@ -85,6 +97,8 @@ class YahooProvider:
     def fetch_ohlcv(self, symbol: str, tf: Timeframe, start: datetime, end: datetime) -> pd.DataFrame:
         if tf not in self.caps.timeframes:
             raise PermanentProviderError(f"yahoo does not support {tf.value}")
+        from yfinance.exceptions import YFRateLimitError, YFTickerMissingError
+
         try:
             raw = self._ticker(symbol).history(
                 start=start,
@@ -93,7 +107,9 @@ class YahooProvider:
                 auto_adjust=False,
                 actions=tf is Timeframe.D1,
             )
-        except (ValueError, KeyError) as exc:
+        except YFRateLimitError as exc:
+            raise RateLimitError(f"Yahoo rate limit for {symbol} {tf.value}") from exc
+        except (ValueError, KeyError, YFTickerMissingError) as exc:
             raise PermanentProviderError(f"yahoo rejected {symbol} {tf.value}: {exc}") from exc
         except Exception as exc:  # network, JSON, throttling: yfinance has no stable taxonomy
             raise TransientProviderError(f"yahoo error for {symbol}: {exc}") from exc

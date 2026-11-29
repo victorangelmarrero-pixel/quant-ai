@@ -22,7 +22,17 @@ from quant_ai.risk import EvidenceStatus, OrderProposal, PortfolioState, Positio
 from quant_ai.risk.storage import RiskJournal, engage
 
 NOW = datetime(2026, 11, 26, 12, tzinfo=UTC)
-FLAT = PortfolioState(equity=100, cash=100, peak_equity=100, starting_equity=100, day_start_equity=100)
+FLAT = PortfolioState(
+    account_id="test",
+    session_id="test",
+    version=0,
+    as_of=NOW,
+    equity=100,
+    cash=100,
+    peak_equity=100,
+    starting_equity=100,
+    day_start_equity=100,
+)
 GOOD = OrderProposal(
     symbol="BTC/USD",
     asset_class=AssetClass.CRYPTO,
@@ -64,8 +74,8 @@ GOOD = OrderProposal(
         ({"higher_timeframe_trend": -1}, "opposite_higher_timeframe"),
         ({"assumed_edge_bps": 0}, "unvalidated_edge"),
         ({"assumed_edge_bps": 10}, "edge_consumed_by_costs"),
-        ({"instrument": "perp"}, "instrument_unavailable"),
-        ({"side": -1}, "instrument_unavailable"),
+        ({"instrument": "perp"}, "leverage_simulation_off"),
+        ({"side": -1}, "shorts_not_supported_for_instrument_model"),
         ({"stop": 100}, "invalid_bracket"),
         ({"spread_proxy_bps": nan}, "invalid_input_or_state"),
         ({"dollar_volume": None}, "invalid_input_or_state"),
@@ -85,7 +95,7 @@ def test_spread_known_value_and_causality():
     assert pd.isna(spread.iloc[0])
     assert spread.iloc[1] == pytest.approx(2 * (101 - 99) / (101 + 99))
     pd.testing.assert_series_equal(spread.iloc[:2], corwin_schultz_spread(high.iloc[:2], low.iloc[:2]))
-    assert spread.iloc[2] == 0
+    assert pd.isna(spread.iloc[2])
 
 
 @pytest.mark.parametrize("mode", [TradingMode.READ_ONLY, TradingMode.ASSISTED_LIVE])
@@ -118,6 +128,10 @@ def test_loss_limits_latch_and_persist(tmp_path, limit, reason, equity, day, pea
     if limit == "total_loss":
         initial, peak = 100, 100
     state = PortfolioState(
+        account_id="test",
+        session_id="test",
+        version=0,
+        as_of=NOW,
         equity=equity,
         cash=equity,
         peak_equity=peak,
@@ -235,7 +249,7 @@ def test_duplicate_both_keys_and_append_only(tmp_path):
                     "data_as_of": NOW,
                 }
             ),
-            FLAT,
+            FLAT.model_copy(update={"version": 1, "as_of": NOW + timedelta(hours=1)}),
             at=NOW + timedelta(hours=1),
         )
         .reasons

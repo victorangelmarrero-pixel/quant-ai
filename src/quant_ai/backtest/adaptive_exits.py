@@ -33,6 +33,7 @@ class ExitPosition:
     initial: Levels
     current: Levels
     cost: AssetCosts
+    accrued_carry: float = 0
 
 
 class ExitPolicy(Protocol):
@@ -93,9 +94,10 @@ class BreakEven(FixedExit):
         fee_rate = cost.fee_bps / 10_000
         entry_rate = cost.crossing + fee_rate * (1 + direction * cost.crossing)
         exit_rate = cost.crossing + fee_rate * (1 - direction * cost.crossing)
-        stop = (raw * (direction + entry_rate) + 2 * cost.commission_usd / position.shares) / (
-            direction - exit_rate
-        )
+        stop = (
+            raw * (direction + entry_rate)
+            + (2 * cost.commission_usd + position.accrued_carry) / position.shares
+        ) / (direction - exit_rate)
         return _tighten(position, bar.close, stop)
 
 
@@ -140,10 +142,13 @@ def compare_exits(
     from quant_ai.backtest.metrics import summarize
     from quant_ai.backtest.validation import walk_forward_windows
 
+    root_risk = options.get("risk_engine")
+    if root_risk is not None:
+        options["risk_engine"] = root_risk.fork_experiment()
     ends = {m.symbol: bar_end_times(m.snapshot(as_of).bars, m.asset_class, m.timeframe) for m in markets}
     times = sorted({time for series in ends.values() for time in series})
 
-    def evaluate(policy, window):
+    def evaluate(policy, window, feature_cache):
         start, end = times[window.start], times[window.stop - 1]
         deadlines = {}
         for symbol, clock in ends.items():
@@ -156,6 +161,7 @@ def compare_exits(
             trade_start=start,
             entry_cutoffs=deadlines,
             exit_policy=policy,
+            _feature_cache=feature_cache,
             max_holding_bars=max_holding_bars,
             label=label,
             **options,
@@ -179,7 +185,8 @@ def compare_exits(
     windows = []
     if times:
         for train, test in walk_forward_windows(len(times), train_bars, test_bars, max_holding_bars):
-            scores = {name: evaluate(policy, train) for name, policy in GRID}
+            train_features, test_features = {}, {}
+            scores = {name: evaluate(policy, train, train_features) for name, policy in GRID}
             eligible = [
                 name
                 for name, score in scores.items()
@@ -190,14 +197,16 @@ def compare_exits(
                 key=lambda name: scores[name]["net_return"] / max(0.01, scores[name]["max_drawdown"]),
                 default="fixed",
             )
-            fixed = evaluate(GRID[0][1], test)
+            fixed = evaluate(GRID[0][1], test, test_features)
             windows.append(
                 {
                     "train": scores,
                     "selected": selected,
                     "selection_underpowered": not eligible,
                     "test_fixed": fixed,
-                    "test_selected": fixed if selected == "fixed" else evaluate(dict(GRID)[selected], test),
+                    "test_selected": fixed
+                    if selected == "fixed"
+                    else evaluate(dict(GRID)[selected], test, test_features),
                 }
             )
     return {
@@ -210,4 +219,4 @@ def compare_exits(
         "gap_bars": max_holding_bars,
         "min_trades": min_trades,
         "windows": windows,
-    }
+    } | ({"assumptions": root_risk.assumptions()} if root_risk is not None else {})

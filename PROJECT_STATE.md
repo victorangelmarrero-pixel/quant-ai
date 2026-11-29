@@ -1,6 +1,10 @@
 # Project state
-**Phase 5 (risk management + portfolio optimisation) implemented and verified; awaiting approval. On cached data the $100 aggressive plan holds 100% CASH (no validated edge). Live execution disabled. Data-acquisition proposal written (docs/DATA_ACQUISITION_PROPOSAL.md), NOT approved, nothing downloaded.**
-**Phase 4B (audit remediation) complete, awaiting approval for Phase 4C. All 7 high findings fixed; M6 partial (FDR deferred); see REVIEW_LOG.md.**
+**STATUS (2026-11-29): Phase 5 audit remediation complete and verified (428 tests, Ruff clean). HISTORICAL DATA ACQUISITION IS IN PROGRESS (Tier 0 Yahoo complete; Tier 1 Coinbase running in background). Evaluation phase NOT started; no backtest/anomaly/leverage conclusions exist on the expanded data.**
+- Tier 0 Yahoo: 200 series, 448 requests, 0 errors, daily from 2000 + 1h 700d / 5m 55d / 1m 25d (Yahoo hard limits). Data dir ~43 MB (budget 2 GB, hard stop 1.6 GB).
+- Tier 1 Coinbase (15 USD pairs x 1d/1h/5m/1m): runner `scripts/run_tier1.sh` (log `data/logs/tier1.log`, resumable via `data/manifest.json`). Throughput raised 0.7 -> ~3.9 req/s (keep-alive + 4 workers, shared 5 req/s cap vs documented 10/s public limit).
+- Real-data defects fixed: Yahoo backfill false restatement; Yahoo intraday window clamp + per-series failure isolation; Coinbase connection-per-request latency.
+- Not done: Alpaca (needs your approval), Binance/perp data (eligibility unresolved, docs/PERP_DATA_RESEARCH.md), evaluation/optimization reruns, daily/weekly/monthly $100 return distributions.
+- Resume: `nohup caffeinate -i scripts/run_tier1.sh >/dev/null 2>&1 &` (safe to repeat; completed series skipped).
 Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 
 ## Done in Phase 3
@@ -73,3 +77,9 @@ Leverage is now a permanent configurable RESEARCH/SIMULATION requirement (1x-10x
 - Spread is an OHLC proxy; sizing depends on a 30-trade shrinkage prior and assumed costs; short-window correlation is noisy; kill switch is a software guardrail; Phase 5 not independently audited.
 - Binding constraint remains DATA: see docs/DATA_ACQUISITION_PROPOSAL.md (decisions needed: Tier 0 approval + symbol list, Tier 1 pairs, Alpaca yes/no, Binance yes/no, size budget).
 - Still pending: Phase 6 dashboard, Phase 7 broker verification (Robinhood, Puerto Rico, min collateral, fees, API), Phase 8 local AI, Phase 9 validation, Phase 10 optional live (separate authorization).
+
+## Current working-tree status (2026-11-29 ~16:05 AST), UNCOMMITTED
+- Codex task task-mx291j12-6t8xuk FAILED after 18m: `You've hit your usage limit ... try again at 5:17 PM.` Part A (Phase 5 audit fixes H1-H7, M1-M6, L1, assumption registry, split rejection reasons) reached Codex's green checkpoint: Claude re-ran `pytest` = 376 passed, 2 live deselected. Part A has NOT yet been reviewed by Claude beyond the suite (no diff review, no per-finding verification of regression tests) and has not been committed.
+- Part B (acquisition) is only drafted: new files `data/acquire.py`, `data/providers/{coinbase,alpaca,http}.py`, `config/universe.toml`, calendar edit (+26/-7) exist but have NO tests; `ruff check` reports 6 B023 (loop-variable closures in `acquire.py:317-318`, a real correctness hazard for segment requests); `ruff format` not applied. Do not run acquisition until fixed and tested.
+- Not done: Binance eligibility unresolved (see docs/PERP_DATA_RESEARCH.md); no downloads from any provider; Alpaca untouched.
+- Resume plan: after the reset, `codex-companion task --resume-last --write --model gpt-6.2-sol --effort medium` with a prompt limited to: finish Part B (fix B023, calendar 2000-2021 closures + tests, Coinbase/acquire/Alpaca tests, 1M-row read test), then full suite + ruff. Then Claude verifies Part A+B, runs `acquire --dry-run`, then Tier 0/1 downloads within the 2 GB budget, then the evaluation task.

@@ -1,7 +1,7 @@
 """Research sizing from explicit evidence, volatility and executable bounds."""
 
 from dataclasses import dataclass
-from math import ceil, inf, isfinite, sqrt
+from math import ceil, floor, inf, isfinite, sqrt
 
 from quant_ai.backtest.costs import AssetCosts, stop_budget_notional
 from quant_ai.backtest.optimizer import configuration_grid
@@ -9,9 +9,12 @@ from quant_ai.config import INSTRUMENT_RULES, LeverageConfig, PortfolioConfig, R
 from quant_ai.risk.engine import (
     MIN_SAMPLE,
     cash_required,
+    estimated_carry,
+    instrument_eligibility,
     liquidation_buffer_ok,
     minimum_notional,
     order_cost,
+    participation_cost,
 )
 from quant_ai.risk.models import EvidenceStatus, OrderProposal
 
@@ -80,7 +83,7 @@ def size_opportunity(
     limits = config.limits
     rules = INSTRUMENT_RULES[order.instrument]
     base_cost = cost
-    cost = order_cost(cost, order.instrument)
+    cost = participation_cost(order_cost(cost, order.instrument), order, config)
 
     if type(holding_bars) is not int or holding_bars < 1:
         raise ValueError("holding bars must be a positive integer")
@@ -98,7 +101,7 @@ def size_opportunity(
         raise ValueError("evidence does not match order")
     stop = order.entry_ref - order.side * atr_multiple * atr
     variance = max(evidence.variance, volatility**2)
-    uncertainty = volatility if order.assumed_edge_bps else evidence.stderr
+    uncertainty = (volatility if order.assumed_edge_bps else evidence.stderr) * config.uncertainty_penalty
     empty = SizeChoice(0, 0, stop, 0, uncertainty, variance, 0, 0, ("no_positive_shrunk_edge",))
     supported = evidence.status is EvidenceStatus.VALIDATED and evidence.samples >= MIN_SAMPLE
     hypothetical = order.assumed_edge_bps > 0
@@ -106,7 +109,10 @@ def size_opportunity(
         return empty
     if stop <= 0:
         return SizeChoice(0, 0, stop, 0, uncertainty, variance, 0, 0, ("invalid_atr_stop",))
-    order = order.model_copy(update={"stop": stop})
+    order = order.model_copy(update={"stop": stop, "holding_bars": holding_bars})
+    maximum, blocked = instrument_eligibility(order, config, leverage)
+    if blocked:
+        return SizeChoice(0, 0, stop, 0, uncertainty, variance, 0, 0, tuple(blocked))
     options = configuration_grid(
         (equity * limits.allocation,), SizingProfile(limits), rules, leverage, equity
     )
@@ -114,17 +120,13 @@ def size_opportunity(
     failures = set()
     for option in options:
         multiple = option.multiplier
-        if multiple > order.leverage or (order.instrument != "spot" and multiple == 1):
+        if multiple > maximum or (order.instrument != "spot" and multiple == 1):
+            continue
+        if multiple * rules.initial_margin_rate > 1:
             continue
         reward = order.side * (order.target / order.entry_ref - 1)
         minimum = minimum_notional(order, cost, config, multiple)
-        holding_seconds = order.timeframe.seconds * holding_bars
-        financing = 0.0
-        if rules.instrument_type == "margin":
-            financing = (1 - 1 / multiple) * rules.borrow_rate_annual * holding_seconds / (365 * 86400)
-        elif rules.instrument_type == "perp":
-            intervals = ceil(holding_seconds / (rules.funding_interval_hours * 3600))
-            financing = max(0, order.side * rules.funding_bps) / 10_000 * intervals
+        financing = estimated_carry(order, multiple)
         gross_edge = (
             order.assumed_edge_bps / 10_000
             if hypothetical
@@ -145,8 +147,10 @@ def size_opportunity(
             failures.add("edge_consumed_by_costs")
             continue
         # Quarter Kelly on notional. Re-check actual fees after competing caps and fixed commissions.
-        kelly_cap = equity * min(limits.gross_exposure, 0.25 * optimistic_edge / variance)
-        risk_cap = stop_budget_notional(order.entry_ref, stop, equity * limits.trade_risk, cost, order.side)
+        kelly = equity * config.kelly_fraction / variance
+        risk_cap = stop_budget_notional(
+            order.entry_ref, stop, equity * limits.trade_risk, cost, order.side, financing
+        )
         liquid_cap = order.dollar_volume * cost.participation_cap
         cash_cap = (
             (equity * (1 - limits.reserve) - 2 * cost.commission_usd)
@@ -157,7 +161,6 @@ def size_opportunity(
             (option.position_usd * multiple, "max_position"),
             (risk_cap, "per_trade_risk"),
             (liquid_cap, "participation_cap"),
-            (kelly_cap, "fractional_kelly"),
             (cash_cap, "cash_reserve"),
             (order.collateral_usd * multiple, "proposal_cap"),
             (
@@ -168,54 +171,67 @@ def size_opportunity(
                 "exposure_cap",
             ),
         )
-        notional, reason = min(caps)
-        if notional < minimum:
+        upper, reason = min(caps)
+        fixed = 2 * cost.commission_usd
+        # With fixed costs the Kelly constraint is a quadratic in notional.
+        q = kelly * optimistic_edge
+        k = kelly * fixed
+        if q * q < 4 * k:
+            failures.add("edge_consumed_by_costs")
+            continue
+        high_root = (q + sqrt(q * q - 4 * k)) / 2
+        if high_root < upper:
+            upper, reason = high_root, "fractional_kelly"
+        lower = max(minimum, k / high_root)
+        if reward <= linear_cost + financing:
+            failures.add("edge_consumed_by_costs")
+            continue
+        lower = max(lower, fixed / (reward - linear_cost - financing))
+        if upper < minimum:
             failures.add("min_order")
             continue
-        if not liquidation_buffer_ok(order, cost, notional, multiple, leverage):
-            failures.add("stop_to_liquidation_buffer")
+        if upper < lower or not liquidation_buffer_ok(order, cost, upper, multiple, leverage, financing):
+            failures.add("stop_to_liquidation_buffer" if upper >= lower else "edge_consumed_by_costs")
             continue
-        friction = cost.round_trip_fraction(notional, order.side, order.target / order.entry_ref) + financing
-        net = gross_edge - friction
-        if net <= 0 or reward <= friction or notional > equity * 0.25 * net / variance + 1e-9:
-            # A fixed fee can invalidate the optimistic upper bound. Solve the Kelly bound
-            # x² - q*x + k = 0 and consider the largest feasible notional.
-            q = equity * 0.25 / variance * optimistic_edge
-            k = equity * 0.25 / variance * 2 * cost.commission_usd
-            if q * q < 4 * k:
-                failures.add("edge_consumed_by_costs")
+        if not liquidation_buffer_ok(order, cost, lower, multiple, leverage, financing):
+            lo, hi = lower, upper
+            for _ in range(50):
+                midpoint = (lo + hi) / 2
+                if liquidation_buffer_ok(order, cost, midpoint, multiple, leverage, financing):
+                    hi = midpoint
+                else:
+                    lo = midpoint
+            lower = hi
+
+        # Multiplying fee-per-notional by exposure leaves a constant fixed-fee
+        # penalty. The remaining objective is a concave quadratic in notional.
+        optimum = min(upper, max(lower, equity * (optimistic_edge - uncertainty) / variance))
+        choices = [optimum]
+        if not config.fractional_assumed:
+            lot = order.share_unit * order.entry_ref
+            choices = [floor(optimum / lot) * lot, ceil(optimum / lot) * lot]
+        for notional in choices:
+            if not lower <= notional <= upper:
                 continue
-            root = sqrt(q * q - 4 * k)
-            notional = min(notional, (q + root) / 2)
-            if notional < max(minimum, 2 * k / (q + root)):
-                failures.add("edge_consumed_by_costs")
-                continue
-            friction = (
-                cost.round_trip_fraction(notional, order.side, order.target / order.entry_ref) + financing
-            )
+            friction = linear_cost + financing + fixed / notional
             net = gross_edge - friction
-            if (
-                net <= 0
-                or reward <= friction
-                or not liquidation_buffer_ok(order, cost, notional, multiple, leverage)
-            ):
-                failures.add("edge_consumed_by_costs")
+            if net <= 0 or reward <= friction:
                 continue
-        exposure = notional / equity
-        score = exposure * (net - uncertainty) - 0.5 * exposure**2 * variance
-        # A positive mean may rank even when its risk-adjusted objective selects cash.
-        if score > best.score:
-            best = SizeChoice(
-                notional / multiple,
-                multiple,
-                stop,
-                net,
-                uncertainty,
-                variance,
-                friction,
-                score,
-                (reason, "hypothetical_edge") if hypothetical else (reason,),
-            )
+            exposure = notional / equity
+            score = exposure * (net - uncertainty) - 0.5 * exposure**2 * variance
+            # A positive mean may rank even when its risk-adjusted objective selects cash.
+            if score > best.score:
+                best = SizeChoice(
+                    notional / multiple,
+                    multiple,
+                    stop,
+                    net,
+                    uncertainty,
+                    variance,
+                    friction,
+                    score,
+                    (reason, "hypothetical_edge") if hypothetical else (reason,),
+                )
     if best.collateral_usd:
         return best
     return SizeChoice(

@@ -4,7 +4,7 @@ All sources are free, public, keyless. No paid API, brokerage credential or acco
 
 ## Conventions
 - **Timestamps:** UTC, tz-aware, microsecond precision. `ts` is the bar **start**; a bar is stored only once it has fully closed (forming bars are dropped).
-- **Sessions:** US equities/ETFs use the NYSE regular session 09:30-16:00 America/New_York (13:00 on early-close days), via `zoneinfo`, so DST is handled (09:30 ET = 13:30 UTC in summer, 14:30 UTC in winter). Pre/post-market is not modelled or stored. The NYSE calendar supports local session dates from 2022-01-01. Earlier dates raise a calendar error, which validation and ingestion report as `unsupported_calendar`. Crypto is 24/7 on a UTC grid. The 08:30 ET economic-release window is pre-open and therefore outside equity bar data; it will be handled by the event/news layer.
+- **Sessions:** US equities/ETFs use the NYSE regular session 09:30-16:00 America/New_York (13:00 on early-close days), via `zoneinfo`, so DST is handled (09:30 ET = 13:30 UTC in summer, 14:30 UTC in winter). Pre/post-market is not modelled or stored. The NYSE calendar supports local session dates from 2000-01-01. Earlier dates raise a calendar error, which validation and ingestion report as `unsupported_calendar`. Crypto is 24/7 on a UTC grid. The 08:30 ET economic-release window is pre-open and therefore outside equity bar data; it will be handled by the event/news layer.
 - **Daily equity bars:** `ts` = session open instant (UTC). Daily crypto bars: 00:00 UTC.
 - **Data class** (stored per row, `historical` re-derived on read for bars more than 24h past their actual market close): `historical`, `delayed` (recent Yahoo bars: no real-time guarantee), `realtime` (recent bars from a venue's public feed), `simulated` (reserved; never produced by providers).
 - **Never fabricated:** gaps are reported (`missing_bars`), never interpolated or forward-filled. Ingestion quarantines invalid rows and counts them in `rejected_rows`. Prices and volume must be finite, prices positive, volume nonnegative, and high and low must bracket the open and close. Timestamps must be non-null, UTC-aware, and on the applicable market grid.
@@ -56,3 +56,53 @@ Leverage scenarios use cached underlying OHLCV. They lack broker marks, historic
 borrow schedules, verified fee and margin schedules, leveraged-instrument quotes and
 historical coverage of delisted symbols. Perpetual and margin rules are hypothetical.
 Daily-reset ETF paths are derived from underlying prices.
+
+
+## Historical bulk acquisition
+
+The calendar includes the September 11–14, 2001 closures, the June 11, 2004
+Reagan and January 2, 2007 Ford days of mourning, the October 29–30, 2012
+Hurricane Sandy closures, and the December 5, 2018 Bush and January 9, 2025
+Carter days of mourning. Juneteenth begins in 2022 and Saturday New Year's Day
+does not close the preceding Friday. Early-close rules before 2010 are
+approximate. Discrepancies appear as `missing_bars` or
+`calendar_session_mismatch` warnings. Off-calendar bars still fail integrity
+validation.
+
+Tier 0 uses Yahoo for daily history from 2000 and clamps intraday backfills
+to 700 days of 1h, 55 days of 5m and 25 days of 1m. Each 1m request covers
+at most seven calendar days. The intraday limits use the current run clock,
+including on resume. IPO dates, data depth and provider availability can
+shorten the observed span. Yahoo is unofficial and subject
+to its personal-use terms.
+
+Tier 1 uses the [Coinbase Exchange public candles API](https://docs.cdp.coinbase.com/exchange/reference/exchangerestapi_getproductcandles)
+for USD spot pairs. Direct provider access supports 1m, 5m, 15m, 1h, 6h and 1d.
+Requests have at most 300 buckets. The backfill walks backward over 1d and 1h
+until two consecutive empty windows or the requested floor. The default
+5m window is three years and the default 1m window is 90 days. A gap remains
+missing and forming candles are dropped. Coinbase OHLCV is venue-specific.
+Review Coinbase's terms before redistribution.
+
+```sh
+.venv/bin/python -m quant_ai.data acquire --universe config/universe.toml --tier all --budget-gb 2 --max-requests 40000 --dry-run
+.venv/bin/python -m quant_ai.data acquire --universe config/universe.toml --tier all --budget-gb 2 --max-requests 40000 --resume
+.venv/bin/python -m quant_ai.data coverage
+```
+
+Dry-run counts are calendar-based estimates and exclude retries and temporary
+rewrites. Coinbase retries count toward the cap. For Yahoo, a request is a
+`yfinance` history invocation and the library manages its own auxiliary HTTP.
+Each successful segment is validated and merged into the Parquet series before
+an atomic manifest cursor update. A series-level failure is recorded in the
+manifest and the final JSON reports `partial` after processing the other
+series. Repeated throttling, request exhaustion and disk limits stop the run.
+`--resume` retries failed series, keeps the original upper bounds, and skips
+completed series. Launch a fresh run to extend a completed series. The default hard stop is 1.6 GB, including existing files
+and simultaneous temporary Parquet and manifest files. The manifest records
+coverage, validation warnings, gaps, retrieval timestamps and request counts.
+A segment containing a detected Yahoo restatement pauses acquisition for
+reconciliation.
+
+Alpaca IEX is an optional, disabled data-only adapter outside the acquisition
+tiers. See [Alpaca setup](docs/ALPACA_SETUP.md) for the approval and opt-in steps.

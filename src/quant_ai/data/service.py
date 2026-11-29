@@ -80,6 +80,10 @@ class DataService:
                 lim.wait()
                 return prov.fetch_ohlcv(symbol, tf, a, b)
 
+            if getattr(prov, "manages_requests", False):
+                frames.append(prov.fetch_ohlcv(symbol, tf, t, t2))
+                t = t2
+                continue
             frames.append(
                 call_with_retries(
                     call,
@@ -245,6 +249,75 @@ class DataService:
             res.message,
         )
         return res
+
+    def persist_segment(self, item, tf, raw, *, start, end, temporary_limit=None):
+        """Validate an explicit acquisition segment and merge it into the versioned store."""
+        now = self._clock()
+        provider = self.providers[item.provider]
+        if raw.empty:
+            return self.store.series_summary(provider.id, item.symbol, tf), None
+        validation_time = min(now, end)
+        if "ts" in raw and utc_timestamps(raw["ts"]) and raw.ts.notna().all():
+            try:
+                validation_time = min(now, max(end, bar_end_times(raw, item.asset_class, tf).max()))
+            except UnsupportedCalendarDate:
+                validation_time = now
+        report = validate_ohlcv(raw, item.asset_class, tf, validation_time, self.cfg.stale_tolerance_bars)
+        if "ts" in raw and utc_timestamps(raw["ts"]) and not ((raw.ts >= start) & (raw.ts < end)).all():
+            report.add("segment_bounds", "error", int((~((raw.ts >= start) & (raw.ts < end))).sum()))
+        if not report.ok:
+            return None, report
+        if provider.id == "yahoo":
+            previous = self.store.read(provider.id, item.symbol, tf, start, end, relabel=False)
+            if not previous.empty:
+                overlap = raw[raw.ts.between(previous.ts.min(), previous.ts.max())]
+                previous_actions = self._actions(previous)
+                if (
+                    self._prices_changed(previous, overlap)
+                    or self._observed_actions(previous_actions, overlap) != previous_actions
+                ):
+                    report.add("restatement_requires_reconciliation", "error", 1)
+                    return None, report
+        action_snapshot = None
+        if provider.id == "yahoo" and tf is not Timeframe.D1:
+            former = self.store.series_actions(provider.id, item.symbol, tf)
+            if former:
+                remembered = pd.to_datetime(list(former), utc=True)
+                _, first_existing, _, _ = self.store.series_summary(provider.id, item.symbol, tf)
+                incoming_day = raw.ts.min().tz_convert(NY).normalize()
+                cached_day = (
+                    pd.Timestamp(first_existing).tz_convert(NY).normalize()
+                    if first_existing
+                    else (incoming_day)
+                )
+                daily = self.store.read(
+                    provider.id,
+                    item.symbol,
+                    Timeframe.D1,
+                    start=min(remembered.min(), cached_day, incoming_day),
+                    relabel=False,
+                )
+                relevant = daily[daily.ts.ge(cached_day) | daily.ts.isin(remembered)]
+                if self._observed_actions(former, relevant) != former:
+                    report.add("restatement_requires_reconciliation", "error", 1)
+                    return None, report
+                if incoming_day < cached_day:
+                    # Older daily actions can enter the baseline once their
+                    # sessions are covered by the newly fetched intraday span.
+                    earlier = daily[daily.ts.ge(incoming_day) & daily.ts.lt(cached_day)]
+                    expanded = former | self._actions(earlier)
+                    if expanded != former:
+                        action_snapshot = expanded
+        self.store.upsert(
+            provider.id,
+            item.symbol,
+            tf,
+            self._tag(raw, provider, item, tf, now),
+            temporary_limit=temporary_limit,
+        )
+        if action_snapshot is not None:
+            self.store.remember_series_actions(provider.id, item.symbol, tf, action_snapshot)
+        return self.store.series_summary(provider.id, item.symbol, tf), report
 
     @staticmethod
     def _actions(bars: pd.DataFrame) -> dict:

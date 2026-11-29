@@ -6,6 +6,7 @@ query Parquet files. Writes are atomic (temp file + rename) and deduplicated by 
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from datetime import UTC, datetime, timedelta
@@ -22,12 +23,27 @@ from quant_ai.data.validation import utc_timestamps
 _US = "datetime64[us, UTC]"
 
 
+class StorageBudgetExceeded(OSError):
+    """A temporary output would exceed the disk budget."""
+
+
+class BoundedWriter(io.BufferedWriter):
+    def __init__(self, raw, limit):
+        super().__init__(raw)
+        self.limit = limit
+
+    def write(self, buffer):
+        if self.tell() + len(buffer) > self.limit:
+            raise StorageBudgetExceeded("temporary output would exceed the storage hard stop")
+        return super().write(buffer)
+
+
 class MarketStore:
-    def __init__(self, data_dir: Path | str, *, read_only: bool = False):
+    def __init__(self, data_dir: Path | str, *, read_only: bool = False, initialize_catalog: bool = True):
         self.root = Path(data_dir)
         self.db_path = self.root / "quant.duckdb"
         self.read_only = read_only
-        if read_only:
+        if read_only or not initialize_catalog:
             return
         (self.root / "ohlcv").mkdir(parents=True, exist_ok=True)
         with self._db() as con:
@@ -91,35 +107,56 @@ class MarketStore:
         *,
         asset_class: AssetClass | None = None,
         relabel: bool = True,
+        columns: list[str] | tuple[str, ...] | None = None,
+        limit: int | None = None,
     ) -> pd.DataFrame:
         """Bars with start in [start, end). With relabel=False, preserve stored provenance."""
-        df = self._read(venue, symbol, tf, start, end)
-        if not relabel:
-            return df
-        ac = asset_class or (AssetClass.EQUITY if venue == "yahoo" else AssetClass.CRYPTO)
-        valid = df["ts"].notna()
-        if ac.is_us_session:
-            valid &= df["ts"].dt.tz_convert(NY).dt.date >= NYSE_START
-        now = now or datetime.now(UTC)
-        ends = bar_end_times(df[valid], ac, tf)
-        old = ends[ends < pd.Timestamp(now - timedelta(hours=24))].index
-        df.loc[old, "data_class"] = DataClass.HISTORICAL.value
-        return df
+        selected = None if columns is None else list(columns)
+        if selected is not None and (
+            not selected or len(set(selected)) != len(selected) or not set(selected) <= set(STORED_COLUMNS)
+        ):
+            raise ValueError("columns must be unique stored column names")
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ValueError("limit must be a positive integer")
+        query_columns = selected
+        if relabel and selected is not None and "data_class" in selected:
+            query_columns = list(dict.fromkeys([*selected, "ts"]))
+        df = self._read(venue, symbol, tf, start, end, query_columns, limit)
+        if relabel and "data_class" in df:
+            ac = asset_class or (AssetClass.EQUITY if venue in {"yahoo", "alpaca"} else AssetClass.CRYPTO)
+            valid = df["ts"].notna()
+            if ac.is_us_session:
+                valid &= df["ts"].dt.tz_convert(NY).dt.date >= NYSE_START
+            now = now or datetime.now(UTC)
+            ends = bar_end_times(df[valid], ac, tf)
+            old = ends[ends < pd.Timestamp(now - timedelta(hours=24))].index
+            df.loc[old, "data_class"] = DataClass.HISTORICAL.value
+        return df if selected is None else df[selected]
 
-    def _read(self, venue, symbol, tf, start=None, end=None) -> pd.DataFrame:
+    def _read(self, venue, symbol, tf, start=None, end=None, columns=None, limit=None) -> pd.DataFrame:
         p = self.path(venue, symbol, tf)
         if not p.exists():
-            return self._empty()
-        sql, params = "SELECT * FROM read_parquet(?) WHERE true", [str(p)]
+            empty = self._empty()
+            return empty if columns is None else empty[columns]
+        projection = "*" if columns is None else ", ".join(f'"{c}"' for c in columns)
+        sql, params = f"SELECT {projection} FROM read_parquet(?) WHERE true", [str(p)]
         if start is not None:
             sql, params = sql + " AND ts >= ?", [*params, start]
         if end is not None:
             sql, params = sql + " AND ts < ?", [*params, end]
+        if limit is None:
+            sql += " ORDER BY ts"
+        else:
+            sql += " ORDER BY ts DESC LIMIT ?"
+            params.append(limit)
         with self._db(read_only=True) as con:
-            df = con.execute(sql + " ORDER BY ts", params).df()
-        return self._norm(df)
+            df = con.execute(sql, params).df()
+        for column in ("ts", "ingested_at"):
+            if column in df:
+                df[column] = pd.to_datetime(df[column], utc=True).astype(_US)
+        return df if limit is None else df.iloc[::-1].reset_index(drop=True)
 
-    def _write(self, venue: str, symbol: str, tf: Timeframe, df: pd.DataFrame) -> None:
+    def _write(self, venue, symbol, tf, df, *, temporary_limit=None) -> None:
         if self.read_only:
             raise ValueError("market store is read-only")
         p = self.path(venue, symbol, tf)
@@ -127,20 +164,38 @@ class MarketStore:
         with NamedTemporaryFile(dir=p.parent, prefix=p.name + ".", suffix=".tmp", delete=False) as handle:
             tmp = Path(handle.name)
         try:
-            df[STORED_COLUMNS].to_parquet(tmp, index=False, compression="zstd")
+            if temporary_limit is None:
+                df[STORED_COLUMNS].to_parquet(tmp, index=False, compression="zstd")
+            else:
+                with BoundedWriter(io.FileIO(tmp, "wb"), temporary_limit) as output:
+                    df[STORED_COLUMNS].to_parquet(output, index=False, compression="zstd")
+                    output.flush()
+                    os.fsync(output.fileno())
             os.replace(tmp, p)
         finally:
             tmp.unlink(missing_ok=True)
 
-    def upsert(self, venue: str, symbol: str, tf: Timeframe, new: pd.DataFrame) -> int:
+    def upsert(
+        self, venue: str, symbol: str, tf: Timeframe, new: pd.DataFrame, *, temporary_limit=None
+    ) -> int:
         """Merge by `ts` (newest ingest wins). Returns the number of previously unseen bars."""
         if new.empty:
             return 0
         old = self._read(venue, symbol, tf)
         merged = pd.concat([old, self._norm(new)], ignore_index=True) if len(old) else new
         merged = self._latest_versions(merged)
-        self._write(venue, symbol, tf, merged)
+        self._write(venue, symbol, tf, merged, temporary_limit=temporary_limit)
         return len(merged) - len(old)
+
+    def series_summary(self, venue, symbol, tf):
+        path = self.path(venue, symbol, tf)
+        if not path.exists():
+            return 0, None, None, 0
+        with self._db(read_only=True) as db:
+            rows, first, last = db.execute(
+                "SELECT count(*), min(ts), max(ts) FROM read_parquet(?)", [str(path)]
+            ).fetchone()
+        return rows, first, last, path.stat().st_size
 
     def replace(self, venue: str, symbol: str, tf: Timeframe, df: pd.DataFrame) -> None:
         self._write(venue, symbol, tf, self._latest_versions(df))

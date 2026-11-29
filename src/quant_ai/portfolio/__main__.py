@@ -13,6 +13,17 @@ from quant_ai.data.models import load_watchlist
 from quant_ai.data.store import MarketStore
 from quant_ai.portfolio.planner import build_plan
 from quant_ai.risk import RiskEngine, Style
+from quant_ai.risk.assumptions import SCENARIOS
+
+
+def _key_values(entries):
+    result = {}
+    for entry in entries:
+        name, equals, value = entry.partition("=")
+        if not equals or not name or not value or name in result:
+            raise ValueError("overrides require unique FIELD=VALUE entries")
+        result[name] = value
+    return result
 
 
 def main():
@@ -26,6 +37,19 @@ def main():
     parser.add_argument("--watchlist", type=Path, default=Path("config/watchlist.toml"))
     parser.add_argument("--instrument", choices=["spot", "margin", "perp"], default="spot")
     parser.add_argument("--max-leverage", type=int, default=1)
+    parser.add_argument("--scenario", choices=SCENARIOS, default="baseline")
+    parser.add_argument("--risk-limit", action="append", default=[], metavar="FIELD=VALUE")
+    parser.add_argument("--participation", action="append", default=[], metavar="TIMEFRAME=CAP")
+    parser.add_argument("--min-order", type=float)
+    parser.add_argument("--kelly-fraction", type=float)
+    parser.add_argument("--edge-prior-strength", type=float)
+    parser.add_argument("--uncertainty-penalty", type=float)
+    parser.add_argument("--correlation-shrinkage", type=float)
+    parser.add_argument("--max-cost-to-reward", type=float)
+    parser.add_argument("--stress-draws", type=int)
+    parser.add_argument("--stress-source-bars", type=int)
+    parser.add_argument("--whole-lots", action="store_true")
+    parser.add_argument("--simulate-shorts", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
@@ -46,10 +70,40 @@ def main():
         leverage = LeverageConfig(
             leverage_simulation_enabled=args.max_leverage > 1,
             max_simulated_leverage=args.max_leverage,
+            simulate_shorts=args.simulate_shorts,
         )
+        config = PortfolioConfig(profile=args.profile)
+        overrides = SCENARIOS[args.scenario] | {"scenario": args.scenario}
+        if args.risk_limit:
+            limits = config.limits.model_dump()
+            updates = _key_values(args.risk_limit)
+            if not updates.keys() <= limits.keys():
+                raise ValueError("unknown or immutable risk limit")
+            overrides["research_limits"] = limits | {
+                key: (int(value) if type(limits[key]) is int else float(value))
+                for key, value in updates.items()
+            }
+        overrides["participation_by_timeframe"] = tuple(
+            (key, float(value)) for key, value in _key_values(args.participation).items()
+        )
+        for name in (
+            "kelly_fraction",
+            "edge_prior_strength",
+            "uncertainty_penalty",
+            "correlation_shrinkage",
+            "max_cost_to_reward",
+            "stress_draws",
+            "stress_source_bars",
+        ):
+            if getattr(args, name) is not None:
+                overrides[name] = getattr(args, name)
+        if args.min_order is not None:
+            overrides["min_order_usd"] = args.min_order
+        if args.whole_lots:
+            overrides["fractional_assumed"] = False
         engine = RiskEngine(
             data_dir,
-            config=PortfolioConfig(profile=args.profile),
+            config=PortfolioConfig.model_validate(config.model_dump() | overrides),
             mode=settings.mode,
             leverage=leverage,
         )
@@ -70,6 +124,7 @@ def main():
         return
     print(f"{report['label']} | {report['data_label']} | {report['profile']} | {report['as_of']}")
     print(report["claim"])
+    print("Assumptions " + json.dumps(report["assumptions"], allow_nan=False))
     print(report["spread"])
     print(f"{'Asset':<10} {'Bar':<4} {'Style':<16} {'Evidence':<12} {'Weight':>7}  Risk decision")
     for row in report["opportunities"]:

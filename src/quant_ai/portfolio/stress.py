@@ -65,7 +65,7 @@ def stress_plan(candidates, collateral, markets, equity, config: PortfolioConfig
         leverage_simulation_enabled=multiplier > 1,
         max_simulated_leverage=multiplier,
         simulate_shorts=any(c.order.side < 0 for c in candidates),
-        bootstrap_samples=99,
+        bootstrap_samples=config.stress_draws,
     )
     capital = CapitalConfig(
         starting_capital_usd=equity,
@@ -88,17 +88,26 @@ def stress_plan(candidates, collateral, markets, equity, config: PortfolioConfig
             instrument_type=instrument,
             multiplier=multiplier,
             _portfolio_statistics=True,
+            source_max_bars=config.stress_source_bars,
+            max_cost_to_reward=config.max_cost_to_reward,
             _position_overrides={c.order.symbol: collateral[c.order.idempotency_key] for c in candidates},
             max_holding_bars=min(24, ceil(run_config.ruin_horizon_bars / 2)),
         )
     except (ValueError, ArithmeticError):
         return base | {"status": "stress replay unavailable for cached path"}
     if not results["samples"] or not results["fill_path_fraction"]:
-        return base | {"status": results["status"] if not results["samples"] else "no fills in stress replay"}
+        return (
+            base
+            | results
+            | {"status": results["status"] if not results["samples"] else "no fills in stress replay"}
+        )
     return (
         base
         | results
         | {
+            "executed_weights": {
+                c.order.idempotency_key: results["executed_weights"][c.order.symbol] for c in candidates
+            },
             "study": "SYNTHETIC frozen entry and brackets; conditional resimulation",
             "stress_timeframe": timeframe.value,
         }

@@ -26,7 +26,7 @@ from quant_ai.config import INSTRUMENT_RULES, UNVERIFIED_LEVERAGE, CapitalConfig
 from quant_ai.data.calendar import bar_end_times
 
 POSITIONS = (5, 10, 15, 20, 25, 50, 75, 100)
-MULTIPLIERS = (1, 2, 3, 4, 5, 6, 8, 10)
+MULTIPLIERS = tuple(range(1, 11))
 PROFILES = ("conservative", "balanced", "aggressive")
 INSTRUMENTS = ("margin", "perp", "leveraged_etf")
 REJECT_LEVERAGE = "REJECTED: leverage adds risk without sufficient out-of-sample risk-adjusted evidence"

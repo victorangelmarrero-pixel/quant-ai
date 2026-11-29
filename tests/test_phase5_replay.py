@@ -114,7 +114,9 @@ def test_risk_replay_enforces_clusters_and_latches_loss_without_entry(tmp_path):
     assert "kill_switch_engaged" in result.rejections
     assert result.halted
     with RiskJournal(tmp_path).transaction() as connection:
-        assert connection.execute("SELECT COUNT(*) FROM risk_decisions").fetchone() == (3,)
+        assert connection.execute("SELECT COUNT(*) FROM risk_decisions").fetchone() == (0,)
+    assert sum(row.action == "risk_approval" for row in result.audit) == 1
+    assert sum(row.action == "risk_reservation" and row.reason == "filled" for row in result.audit) == 1
 
 
 def test_manual_kill_switch_halts_replay_entries(tmp_path):
@@ -251,7 +253,6 @@ def test_proposal_without_visible_open_is_audited_without_reserving_key(tmp_path
     replayed = run_backtest([source], Scripted(), **options)
     assert len(replayed.fills) == 1 and replayed.fills[0].side == "buy"
     with RiskJournal(tmp_path).transaction() as connection:
-        assert connection.execute("SELECT accepted FROM risk_decisions ORDER BY rowid").fetchall() == [
-            (False,),
-            (True,),
-        ]
+        assert connection.execute("SELECT accepted FROM risk_decisions ORDER BY rowid").fetchall() == []
+    assert not any(row.action == "risk_reservation" for row in waiting.audit)
+    assert [row.reason for row in replayed.audit if row.action == "risk_reservation"] == ["pending", "filled"]

@@ -66,7 +66,21 @@ def net_stop_loss(raw, stop, shares, cost, direction=1):
     )
 
 
-def stop_budget_notional(raw, stop, budget, cost, direction=1):
+def stop_budget_notional(raw, stop, budget, cost, direction=1, carry=0):
     fixed = 2 * cost.commission_usd
     variable_per_share = net_stop_loss(raw, stop, 1, cost, direction) - fixed
-    return max(0, budget - fixed) * raw / variable_per_share
+    return max(0, budget - fixed) * raw / (variable_per_share + raw * carry)
+
+
+DEFAULT_COST_TO_REWARD = 0.25
+
+
+def fill_economics_ok(raw, stop, target, notional, cost, side, cost_to_reward, *, carry=0):
+    reward = side * (target / raw - 1)
+    risk = side * (1 - stop / raw)
+    friction = cost.round_trip_fraction(notional, side, target / raw) + carry
+    return (
+        friction < cost_to_reward * reward
+        and friction < reward
+        and cost.round_trip_fraction(notional, side, stop / raw) + carry < risk
+    )

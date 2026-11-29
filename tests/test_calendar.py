@@ -1,5 +1,6 @@
 from datetime import date
 
+import pytest
 from conftest import utc
 
 from quant_ai.data import calendar as cal
@@ -80,11 +81,48 @@ def test_crypto_expected_and_latest():
     )
 
 
-def test_pre_2022_nyse_calendar_raises_without_crossing_boundary_for_2022():
-    import pytest
+def test_pre_2000_nyse_calendar_raises_without_crossing_boundary_for_2000():
+    with pytest.raises(cal.UnsupportedCalendarDate, match="2000-01-01"):
+        cal.is_session(date(1999, 12, 31))
+    with pytest.raises(cal.UnsupportedCalendarDate, match="2000-01-01"):
+        cal.expected_bar_starts(AssetClass.ETF, Timeframe.D1, utc(1999, 12, 31, 15), utc(2000, 1, 3, 20))
+    assert cal.latest_complete_bar_start(AssetClass.ETF, Timeframe.D1, utc(2000, 1, 1, 18)) is None
 
-    with pytest.raises(cal.UnsupportedCalendarDate, match="2022-01-01"):
-        cal.is_session(date(2021, 6, 18))
-    with pytest.raises(cal.UnsupportedCalendarDate, match="2022-01-01"):
-        cal.expected_bar_starts(AssetClass.ETF, Timeframe.D1, utc(2021, 12, 31, 15), utc(2022, 1, 3, 20))
-    assert cal.latest_complete_bar_start(AssetClass.ETF, Timeframe.D1, utc(2022, 1, 1, 18)) is None
+
+@pytest.mark.parametrize(
+    "closure",
+    [date(2001, 9, d) for d in range(11, 15)]
+    + [
+        date(2004, 6, 11),
+        date(2007, 1, 2),
+        date(2012, 10, 29),
+        date(2012, 10, 30),
+        date(2018, 12, 5),
+        date(2025, 1, 9),
+    ],
+)
+def test_documented_ad_hoc_nyse_closures(closure):
+    assert cal.session_bounds(closure) is None
+
+
+def test_historical_holiday_rules_and_early_close():
+    assert not cal.is_session(date(2000, 1, 17))  # MLK
+    assert cal.is_session(date(2010, 6, 18))  # Juneteenth observation did not apply
+    assert cal.is_session(date(2021, 6, 18))
+    assert not cal.is_session(date(2022, 6, 20))
+    assert cal.is_session(date(2010, 12, 31))  # Jan 1 2011 fell on a Saturday
+    assert cal.is_session(date(2021, 12, 31))
+    assert not cal.is_session(date(2000, 4, 21))  # Good Friday
+    assert cal.session_bounds(date(2008, 11, 28))[1] == utc(2008, 11, 28, 18)
+
+
+def test_historical_missing_and_unexpected_session_are_visible_as_warnings():
+    from conftest import make_bars
+
+    from quant_ai.data.validation import validate_ohlcv
+
+    stamps = [utc(2001, 9, 7, 13, 30), utc(2001, 9, 11, 13, 30), utc(2001, 9, 17, 13, 30)]
+    report = validate_ohlcv(make_bars(stamps), AssetClass.ETF, Timeframe.D1, utc(2001, 9, 17, 21))
+    warnings = {issue.code for issue in report.issues if issue.severity == "warning"}
+    assert {"missing_bars", "calendar_session_mismatch"} <= warnings
+    assert report.missing_bars == 1  # September 10 only

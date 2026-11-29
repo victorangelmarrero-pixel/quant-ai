@@ -1,0 +1,403 @@
+# Historical acquisition universe. Equity/ETF = Tier 0, Coinbase USD = Tier 1.
+
+[[instrument]]
+symbol = "NVDA"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "TSLA"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "AAPL"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "AMD"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "META"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "MSFT"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "AMZN"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "GOOGL"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "PLTR"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "COIN"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "MSTR"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "JPM"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "NFLX"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "AVGO"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "ORCL"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "BAC"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XOM"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "LLY"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "WMT"
+asset_class = "equity"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "SPY"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "QQQ"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "IWM"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "DIA"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "GLD"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "SLV"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "TLT"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLK"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLF"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLE"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLV"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLY"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLP"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLI"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLU"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLB"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLRE"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XLC"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "SMH"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "ARKK"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "HYG"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "LQD"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "EEM"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "EFA"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "USO"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "TQQQ"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+tags = ["leveraged"]
+leverage_multiple = 3
+
+[[instrument]]
+symbol = "SQQQ"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+tags = ["leveraged", "inverse"]
+leverage_multiple = 3
+
+[[instrument]]
+symbol = "SOXL"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+tags = ["leveraged"]
+leverage_multiple = 3
+
+[[instrument]]
+symbol = "SOXS"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+tags = ["leveraged", "inverse"]
+leverage_multiple = 3
+
+[[instrument]]
+symbol = "UPRO"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+tags = ["leveraged"]
+leverage_multiple = 3
+
+[[instrument]]
+symbol = "SPXU"
+asset_class = "etf"
+provider = "yahoo"
+timeframes = ["1d", "1h", "5m", "1m"]
+tags = ["leveraged", "inverse"]
+leverage_multiple = 3
+
+[[instrument]]
+symbol = "BTC/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "ETH/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "SOL/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "XRP/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "DOGE/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "ADA/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "AVAX/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "LINK/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "SUI/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "LTC/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "DOT/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "BCH/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "UNI/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "NEAR/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]
+
+[[instrument]]
+symbol = "ATOM/USD"
+asset_class = "crypto"
+provider = "coinbase"
+timeframes = ["1d", "1h", "5m", "1m"]

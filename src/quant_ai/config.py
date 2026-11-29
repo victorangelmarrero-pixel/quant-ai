@@ -42,6 +42,7 @@ class DataConfig(BaseModel):
         "15m": 900,
         "1h": 1800,
         "4h": 3600,
+        "6h": 3600,
         "1d": 21600,
     }
     # Default history to request on first download (kept small on purpose), in days.
@@ -51,9 +52,16 @@ class DataConfig(BaseModel):
         "15m": 10,
         "1h": 30,
         "4h": 30,
+        "6h": 30,
         "1d": 90,
     }
-    min_interval_s: dict[str, float] = {"yahoo": 1.0, "ccxt": 0.5}  # per provider family
+    alpaca_data_enabled: bool = False
+    min_interval_s: dict[str, float] = {
+        "yahoo": 1.0,
+        "ccxt": 0.5,
+        "coinbase": 0.2,
+        "alpaca": 0.3,
+    }  # per provider family
     max_attempts: int = Field(default=3, ge=1, le=6)
     backoff_seconds: float = Field(default=1.0, ge=0)
     overlap_bars: int = Field(default=2, ge=1)  # re-fetched bars, to detect restatements
@@ -295,6 +303,16 @@ class PortfolioConfig(BaseModel):
         max_positions=10,
         max_daily_trades=12,
     )
+    scenario: Literal["baseline", "exploratory"] = "baseline"
+    research_limits: RiskProfile | None = None
+    edge_prior_strength: float = Field(30, gt=0)
+    kelly_fraction: float = Field(0.25, gt=0, le=1)
+    uncertainty_penalty: float = Field(1, ge=0)
+    correlation_shrinkage: float = Field(10, ge=0)
+    participation_by_timeframe: tuple[tuple[str, float], ...] = ()
+    max_cost_to_reward: float = Field(0.25, gt=0, le=1)
+    stress_draws: int = Field(99, ge=1, strict=True)
+    stress_source_bars: int = Field(10_000, ge=120, strict=True)
     correlation_threshold: float = Field(0.7, gt=0, le=1)
     correlation_window: int = Field(60, ge=20, strict=True)
     fractional_assumed: bool = True
@@ -302,6 +320,14 @@ class PortfolioConfig(BaseModel):
 
     @model_validator(mode="after")
     def _nested(self):
+        codes = {"1m", "5m", "15m", "1h", "4h", "6h", "1d"}
+        caps = dict(self.participation_by_timeframe)
+        if (
+            len(caps) != len(self.participation_by_timeframe)
+            or not caps.keys() <= codes
+            or any(not 0 < cap <= 1 for cap in caps.values())
+        ):
+            raise ValueError("participation overrides require unique timeframes and caps in (0, 1]")
         for smaller, larger in ((self.conservative, self.balanced), (self.balanced, self.aggressive)):
             for name in RiskProfile.model_fields:
                 a, b = getattr(smaller, name), getattr(larger, name)
@@ -311,7 +337,7 @@ class PortfolioConfig(BaseModel):
 
     @property
     def limits(self) -> RiskProfile:
-        return getattr(self, self.profile)
+        return self.research_limits or getattr(self, self.profile)
 
 
 class Settings(BaseModel):
@@ -339,4 +365,8 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
     mode = TradingMode(env.get("QUANT_AI_MODE", "research"))
     if mode == TradingMode.ASSISTED_LIVE:
         raise ValueError("assisted_live cannot be set from the environment")
-    return Settings(mode=mode, data_dir=Path(env.get("QUANT_AI_DATA_DIR", "./data")))
+    return Settings(
+        mode=mode,
+        data_dir=Path(env.get("QUANT_AI_DATA_DIR", "./data")),
+        data=DataConfig(alpaca_data_enabled=env.get("QUANT_AI_ALPACA_DATA_ENABLED") == "1"),
+    )

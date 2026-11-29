@@ -1,7 +1,7 @@
 """US equity session calendar (NYSE regular hours) using zoneinfo.
 
-Rule-based holidays (valid for years >= 2022, when Juneteenth began) plus a small
-list of ad-hoc closures. Unmodelled closures can appear as missing bars.
+Rule-based holidays from 2000 plus documented ad-hoc closures. Early closes before
+2010 are approximate. Validation surfaces discrepancies against the model.
 Extended hours are not modelled: only 09:30-16:00 ET (13:00 on early-close days).
 """
 
@@ -21,7 +21,7 @@ class UnsupportedCalendarDate(ValueError):
     pass
 
 
-NYSE_START = date(2022, 1, 1)
+NYSE_START = date(2000, 1, 1)
 
 
 def _require_supported(d: date) -> None:
@@ -33,7 +33,18 @@ NY = ZoneInfo("America/New_York")
 OPEN_T = time(9, 30)
 CLOSE_T = time(16, 0)
 EARLY_CLOSE_T = time(13, 0)
-AD_HOC_CLOSURES = {date(2025, 1, 9): "National Day of Mourning"}
+AD_HOC_CLOSURES = {
+    date(2001, 9, 11): "September 11 attacks",
+    date(2001, 9, 12): "September 11 attacks",
+    date(2001, 9, 13): "September 11 attacks",
+    date(2001, 9, 14): "September 11 attacks",
+    date(2004, 6, 11): "Ronald Reagan national day of mourning",
+    date(2007, 1, 2): "Gerald Ford national day of mourning",
+    date(2012, 10, 29): "Hurricane Sandy",
+    date(2012, 10, 30): "Hurricane Sandy",
+    date(2018, 12, 5): "George H. W. Bush national day of mourning",
+    date(2025, 1, 9): "Jimmy Carter national day of mourning",
+}
 
 
 def _easter(year: int) -> date:
@@ -71,11 +82,13 @@ def holidays(year: int) -> dict[date, str]:
     ny = date(year, 1, 1)
     if ny.weekday() != 5:  # Saturday New Year: NYSE does not close the prior Friday
         h[_observed(ny)] = "New Year's Day"
-    h[_nth_weekday(year, 1, 0, 3)] = "Martin Luther King Jr. Day"
+    if year >= 1998:
+        h[_nth_weekday(year, 1, 0, 3)] = "Martin Luther King Jr. Day"
     h[_nth_weekday(year, 2, 0, 3)] = "Washington's Birthday"
     h[_easter(year) - timedelta(days=2)] = "Good Friday"
     h[_last_weekday(year, 5, 0)] = "Memorial Day"
-    h[_observed(date(year, 6, 19))] = "Juneteenth"
+    if year >= 2022:
+        h[_observed(date(year, 6, 19))] = "Juneteenth"
     h[_observed(date(year, 7, 4))] = "Independence Day"
     h[_nth_weekday(year, 9, 0, 1)] = "Labor Day"
     h[_nth_weekday(year, 11, 3, 4)] = "Thanksgiving Day"
@@ -89,13 +102,19 @@ def is_session(d: date) -> bool:
 
 
 def is_early_close(d: date) -> bool:
+    """Regular early-close patterns, approximate before 2010."""
     if not is_session(d):
         return False
     if d == _nth_weekday(d.year, 11, 3, 4) + timedelta(days=1):
         return True
     if d.month == 12 and d.day == 24:
         return True
-    return d.month == 7 and d.day == 3 and date(d.year, 7, 4).weekday() < 5
+    if d.month == 7:
+        independence = date(d.year, 7, 4)
+        # July 3 is a full closure if July 4 is Saturday. Friday July 1
+        # is not automatically an early close before a Monday observation.
+        return d.day == 3 and independence.weekday() < 5
+    return False
 
 
 def session_bounds(d: date) -> tuple[datetime, datetime] | None:

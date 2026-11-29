@@ -38,7 +38,15 @@ class ScannerConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     timeframes: list[Timeframe] = [Timeframe.M5, Timeframe.H1, Timeframe.D1]
-    window_bars: dict[str, int] = {"1m": 2000, "5m": 2400, "15m": 1500, "1h": 800, "4h": 600, "1d": 800}
+    window_bars: dict[str, int] = {
+        "1m": 2000,
+        "5m": 2400,
+        "15m": 1500,
+        "1h": 800,
+        "4h": 600,
+        "6h": 600,
+        "1d": 800,
+    }
     min_rows: int = Field(150, ge=30)  # fewer completed bars => series is INSUFFICIENT DATA
     expiry_bars: int = Field(12, ge=1)  # a signal stays active this many bars after it is known
     cooldown_bars: int = Field(12, ge=0)  # same-key repeats inside this span are suppressed

@@ -245,7 +245,7 @@ def test_nested_profiles_include_full_aggressive_grid_and_no_pass():
     )
     row = result["instruments"]["perp"]["profiles"]["aggressive"]
     assert row["status"] == "NO CONFIGURATION PASSES"
-    assert row["selection_rejections"]["insufficient closed trades"] == 8
+    assert row["selection_rejections"]["insufficient closed trades"] == 10
     assert [r["funding_bps_per_interval"] for r in row["funding_sensitivity"]] == list(FUNDING_SCENARIOS)
 
 

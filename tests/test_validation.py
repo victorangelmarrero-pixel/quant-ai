@@ -97,9 +97,9 @@ def test_equity_weekend_age_and_trailing_gap_are_independent():
     assert aged.stale and aged.trailing_missing_bars == 3
 
 
-def test_pre_2022_equity_bars_return_an_error_issue():
-    df = make_bars([utc(2021, 6, 18, 13, 30)])
-    r = validate_ohlcv(df, AssetClass.ETF, Timeframe.D1, utc(2021, 6, 18, 20))
+def test_pre_2000_equity_bars_return_an_error_issue():
+    df = make_bars([utc(1999, 6, 18, 13, 30)])
+    r = validate_ohlcv(df, AssetClass.ETF, Timeframe.D1, utc(1999, 6, 18, 20))
     assert [issue.code for issue in r.errors] == ["unsupported_calendar"]
 
 

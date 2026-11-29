@@ -29,7 +29,7 @@ Src layout, one package `src/quant_ai`, added only when a phase needs it.
 - D2: Foundation installs only numpy, pandas, pydantic, pytest, ruff. DuckDB, pyarrow, Streamlit, Plotly, SciPy, scikit-learn, CCXT arrive with the phase that needs them.
 - D4: Bars stored raw (split-adjusted, not dividend-adjusted) + dividend/split columns; adjusted series derived locally. Yahoo Adj Close not stored.
 - D5: Provider failures and unverified restatements leave the Parquet snapshot intact. Validation reports gaps and shortfalls without filling them.
-- D6: NYSE session rules apply from 2022-01-01. Validation reports off-grid bars as errors and gaps as warnings.
+- D6: NYSE session rules apply from 2000-01-01. Validation reports off-grid bars as errors and flags session discrepancies and gaps as warnings.
 - D3: TA-Lib deferred: needs a C library; decide in Phase 3 (pure pandas/numpy indicators are likely sufficient and easier to audit).
 
 ## Permanent requirement: Market Inefficiency & Anomaly Detection Engine
@@ -185,3 +185,29 @@ cost-aware break-even and time decay update after a completed bar has resolved i
 existing bracket. Updated levels apply to the next bar. The walk-forward study
 selects from a fixed five-policy grid on training windows and compares only the
 frozen selection and the fixed policy on each purged holdout.
+
+### Phase 5 audit remediation
+
+Offline account approvals carry an account and session identifier, a versioned snapshot and an exact
+event timestamp. The journal reserves cash including modeled friction, gross and directional exposure,
+and an entry slot before returning approval. A simulated fill reconciles the reservation against the
+next account version. Cancellation and expiry release unfilled capacity. Changing a session in an
+existing account journal requires reconciliation. Replay and planning use isolated journals initialized
+from the operator switch. A replay's losses and simulated fills stay inside that experiment.
+
+The New York risk day follows the start of the OHLC interval. Closing risk is observed before the
+next day opens. When an OHLC interval straddles midnight, the whole interval is charged to its start
+day because the time of the extreme is unknown. Simultaneous closes from different start days use
+the highest applicable opening equity for the combined adverse risk mark. Replay carry uses elapsed
+time for margin borrowing and UTC funding intervals for hypothetical perps.
+
+Decision and switch streams record policy, event time and commit time and have SHA-256 chains.
+`python -m quant_ai.risk kill-switch verify` checks those chains. Historical records migrated from an
+older schema are stamped as legacy and retain unknown commit times. The manual reset token is a
+software guardrail. The local chains are tamper-evident against uncoordinated edits to records, and
+require an external trusted checkpoint to detect coordinated replacement or rewriting of the file.
+
+Portfolio plans include the active assumption registry. No broker rule or account eligibility has
+been verified. Named scenarios and explicit CLI overrides stay within offline research. Risk-gated
+replay uses explicit, identified evidence available by signal close or labels a per-candidate
+hypothetical return assumption. Cash remains a valid result.

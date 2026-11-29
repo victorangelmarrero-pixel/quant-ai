@@ -114,6 +114,8 @@ def validate_ohlcv(
     rep.missing_bars = len(missing)
     rep.add("missing_bars", "warning", len(missing), f"first={missing[0]}" if len(missing) else "")
     rep.add("unexpected_bars", "error", len(unexpected), f"first={unexpected[0]}" if len(unexpected) else "")
+    if asset_class.is_us_session and len(unexpected):
+        rep.add("calendar_session_mismatch", "warning", len(unexpected), f"first={unexpected[0]}")
     rep.add("trailing_missing_bars", "warning", rep.trailing_missing_bars)
     return rep
 

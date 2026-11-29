@@ -1,5 +1,6 @@
 """Portfolio simulation. Timestamp batches process closes before simultaneous opens."""
 
+import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -8,11 +9,12 @@ from numbers import Integral
 
 import pandas as pd
 
-from quant_ai.anomaly.base import QualityGate, SeriesContext, assess_quality, bar_context
+from quant_ai.anomaly.base import QualityGate, SeriesContext, bar_context
 from quant_ai.anomaly.detectors import RegimeTransition
 from quant_ai.backtest import HISTORICAL, HYPOTHETICAL, NO_CLAIM, SURVIVORSHIP, SYNTHETIC
 from quant_ai.backtest.adaptive_exits import ExitBar, ExitPolicy, ExitPosition, Levels
-from quant_ai.backtest.costs import CostModel, stop_budget_notional
+from quant_ai.backtest.carry import borrow_charge, funding_charge
+from quant_ai.backtest.costs import DEFAULT_COST_TO_REWARD, CostModel, fill_economics_ok, stop_budget_notional
 from quant_ai.backtest.costs import net_stop_loss as _stop_loss
 from quant_ai.backtest.leverage_math import (
     SimulationTerms,
@@ -23,7 +25,7 @@ from quant_ai.config import INSTRUMENT_RULES, CapitalConfig
 from quant_ai.data.calendar import NY, bar_end_times, completed_bars, expected_bar_starts
 from quant_ai.data.models import AssetClass, Timeframe
 from quant_ai.data.validation import utc_timestamps, validate_ohlcv
-from quant_ai.risk import EvidenceStatus, PortfolioState, PositionExposure, RiskEngine
+from quant_ai.risk import EdgeEvidence, EvidenceStatus, PortfolioState, PositionExposure, RiskEngine
 from quant_ai.risk.correlation import correlate
 from quant_ai.risk.market import spread_statistics
 from quant_ai.risk.models import Style, style_for
@@ -301,13 +303,8 @@ def _size(
         shares = floor(shares / share_unit) * share_unit
     if shares * raw < minimum - 1e-12:
         return 0, "min_order"
-    reward = direction * (bracket.target / raw - 1)
-    risk = direction * (1 - bracket.stop / raw)
-    round_trip = cost.round_trip_fraction(shares * raw, direction, exit_ratio=bracket.target / raw)
-    if max_cost_to_reward is not None and (
-        round_trip >= max_cost_to_reward * reward
-        or reward <= round_trip
-        or risk <= cost.round_trip_fraction(shares * raw, direction, exit_ratio=bracket.stop / raw)
+    if max_cost_to_reward is not None and not fill_economics_ok(
+        raw, bracket.stop, bracket.target, shares * raw, cost, direction, max_cost_to_reward
     ):
         return 0, "edge_consumed_by_costs"
     return float(shares), "participation_reduced" if liquid_cap < intended else "entry"
@@ -322,7 +319,7 @@ def run_backtest(
     position_usd: float | None = None,
     risk_pct: float | None = None,
     max_holding_bars: int = 24,
-    max_cost_to_reward: float | None = 0.25,
+    max_cost_to_reward: float | None = DEFAULT_COST_TO_REWARD,
     as_of: datetime | None = None,
     trade_start: datetime | None = None,
     entry_cutoffs: dict[str, datetime] | None = None,
@@ -330,9 +327,12 @@ def run_backtest(
     brackets_enabled: bool = True,
     risk_engine: RiskEngine | None = None,
     risk_assumed_edges: dict[Style, float] | None = None,
+    risk_edge_evidence: dict[tuple[str, str, Timeframe], EdgeEvidence] | None = None,
+    risk_candidate_assumptions: dict[tuple[str, str, Timeframe], float] | None = None,
     risk_validated_samples: dict[tuple[str, str, Timeframe], int] | None = None,
     risk_higher_timeframes: dict[str, MarketSeries] | None = None,
     exit_policy: ExitPolicy | None = None,
+    _feature_cache: dict | None = None,
     _position_overrides: dict[str, float] | None = None,
     _simulation: SimulationTerms | None = None,
 ) -> BacktestResult:
@@ -357,6 +357,8 @@ def run_backtest(
             )
         except (AttributeError, ValueError):
             pass
+    if risk_engine is not None:
+        risk_engine = risk_engine.fork_experiment()
     capital = capital or CapitalConfig()
     terms = _simulation
     costs = costs or CostModel()
@@ -412,7 +414,7 @@ def run_backtest(
     observed_opens = {s.symbol: s.execution_opens(as_of) for s in series}
     features, regimes, contiguous = {}, {}, {}
     asset_costs = {}
-    risk_spreads, risk_returns, risk_trends = {}, {}, {}
+    risk_spreads, risk_returns, risk_trends, risk_gap_prefix = {}, {}, {}, {}
     active_assets = set()
     for symbol, s in markets.items():
         bars = s.bars
@@ -465,8 +467,10 @@ def run_backtest(
         if risk_engine is not None:
             context = bar_context(bars, s.asset_class, s.timeframe)
             risk_spreads[symbol] = spread_statistics(bars, context.contiguous & ~context.session_first)
+            risk_gap_prefix[symbol] = (~context.contiguous).cumsum().to_numpy()
+            clock = pd.DatetimeIndex(ends).ceil(f"{s.timeframe.seconds}s")
             risk_returns[symbol] = pd.Series(
-                bars.close.pct_change(fill_method=None).where(context.contiguous).to_numpy(), index=ends
+                bars.close.pct_change(fill_method=None).where(context.contiguous).to_numpy(), index=clock
             )
             higher = (risk_higher_timeframes or {}).get(symbol)
             higher_tf = HIGHER_TF.get(s.timeframe)
@@ -485,9 +489,14 @@ def run_backtest(
                     bars, s.timeframe, higher_bars, higher_tf, s.asset_class
                 ).fillna(0)
         bars.attrs["backtest_symbol"] = symbol
-        features[symbol] = strategy.compute(bars)
-        ctx = SeriesContext(symbol, s.timeframe, s.asset_class, bars, QualityGate(ok=True, quality=1))
-        regimes[symbol] = RegimeTransition().regimes(ctx).to_numpy()
+        feature_key = (symbol, s.timeframe, len(bars), ends.iloc[-1])
+        cached_features = _feature_cache.get(feature_key) if _feature_cache is not None else None
+        if cached_features is None:
+            ctx = SeriesContext(symbol, s.timeframe, s.asset_class, bars, QualityGate(ok=True, quality=1))
+            cached_features = strategy.compute(bars), RegimeTransition().regimes(ctx).to_numpy()
+            if _feature_cache is not None:
+                _feature_cache[feature_key] = cached_features
+        features[symbol], regimes[symbol] = cached_features
         for index, (bar, end) in enumerate(zip(bars.itertuples(index=False), ends, strict=True)):
             closes[end].append((symbol, index, bar))
     if active_assets:
@@ -536,6 +545,8 @@ def run_backtest(
     total_entries = 0
     clusters = {}
     clusters_at = None
+    risk_version = 0
+    day_baselines = {}
 
     def reject(symbol, at, reason):
         result.rejections[reason] += 1
@@ -640,15 +651,21 @@ def run_backtest(
     def commitment():
         return sum(p.collateral if terms else p.entry.shares * p.entry.price for p in positions.values())
 
-    def risk_state(at, *, proposal=False):
-        nonlocal clusters, clusters_at
+    def risk_state(at, *, proposal=False, bar_day=None):
+        nonlocal clusters, clusters_at, risk_version
+        risk_version += 1
+        state_day = bar_day or at.tz_convert(NY).date()
+        baseline = day_baselines.get(state_day, risk_day_start)
+        identity = dict(account_id="replay", session_id="experiment", version=risk_version, as_of=at)
         market_value, owed, *_ = account()
         equity = cash + market_value + owed
         if proposal and clusters_at != at:
             cfg = risk_engine.config
             clusters = correlate(
                 risk_returns,
-                at + pd.Timedelta(nanoseconds=1),
+                at,
+                include_at=True,
+                shrinkage=cfg.correlation_shrinkage,
                 window=cfg.correlation_window,
                 threshold=cfg.correlation_threshold,
             ).clusters
@@ -677,35 +694,53 @@ def run_backtest(
         # deficit as a separate engine shortfall and halt before another entry.
         if equity < 0:
             return PortfolioState(
+                **identity,
                 equity=0,
                 cash=0,
                 peak_equity=peak,
                 starting_equity=result.starting_capital,
-                day_start_equity=risk_day_start,
-                unrealised_pnl_today=-risk_day_start,
+                day_start_equity=baseline,
+                unrealised_pnl_today=-baseline,
             )
         return PortfolioState(
+            **identity,
             equity=equity,
             cash=cash,
             positions=tuple(exposures),
             receivables=owed,
             peak_equity=peak,
             starting_equity=result.starting_capital,
-            day_start_equity=risk_day_start,
+            day_start_equity=baseline,
             realised_pnl_today=risk_realised,
-            unrealised_pnl_today=equity - risk_day_start - risk_realised,
-            trades_today=day_trades[at.tz_convert(NY).date()],
+            unrealised_pnl_today=equity - baseline - risk_realised,
+            trades_today=day_trades[state_day],
             total_trades=total_entries,
         )
+
+    def release_entry(reservation, symbol, at):
+        if not risk_engine.cancel(reservation, risk_state(at), at=at):
+            raise ArithmeticError("simulated reservation could not be cancelled")
+        result.audit.append(Audit(at, symbol, "risk_reservation", "cancelled"))
 
     def decide_entry(symbol, at, raw_price, bracket, shares, share_unit, cost, execution_block=None):
         market = markets[symbol]
         i = bracket.signal_index
-        visible = market.bars.iloc[: i + 1]
-        gate = assess_quality(validate_ohlcv(visible, market.asset_class, market.timeframe, at), 30)
+        signal_time = market.bars.ts.iloc[i]
+        gaps = risk_gap_prefix[symbol][i] > 1
+        if i + 1 < 30:
+            gate = QualityGate(ok=False, quality=0, reasons=(f"insufficient_history({i + 1}<30)",))
+        else:
+            gate = QualityGate(
+                ok=True, quality=0.85 if gaps else 1, warnings=("missing_bars",) if gaps else ()
+            )
         spread = risk_spreads[symbol].iloc[i]
         style = style_for(strategy.name, market.timeframe)
-        validated_trades = (risk_validated_samples or {}).get((strategy.name, symbol, market.timeframe), 0)
+        candidate = strategy.name, symbol, market.timeframe
+        evidence = (risk_edge_evidence or {}).get(candidate)
+        legacy_count = (risk_validated_samples or {}).get(candidate)
+        assumption = (risk_candidate_assumptions or {}).get(
+            candidate, (risk_assumed_edges or {}).get(style, 0)
+        )
         feature = features[symbol].iloc[i]
         higher_trend = risk_trends.get(symbol)
         htf = (
@@ -714,11 +749,9 @@ def run_backtest(
             else feature.get("higher_timeframe_trend", 0)
         )
         state = risk_state(at, proposal=True)
-        instrument = terms.rules.instrument_type if terms and terms.margined else "spot"
-        # A levered ETF is represented by a synthetic transformed series in 4D.
-        # Phase 5 has no verified instrument rules for sizing that execution path.
-        if terms and (not terms.margined or terms.rules != INSTRUMENT_RULES[instrument]):
-            instrument = "unsupported"
+        instrument = terms.rules.instrument_type if terms else "spot"
+        if terms and terms.rules != INSTRUMENT_RULES[instrument]:
+            execution_block = execution_block or "instrument_terms_mismatch"
         fields = dict(
             symbol=symbol,
             asset_class=market.asset_class,
@@ -732,23 +765,25 @@ def run_backtest(
             entry_ref=raw_price,
             stop=bracket.stop,
             target=bracket.target,
-            data_as_of=visible.ts.iloc[-1],
-            spread_proxy_bps=spread.proxy,
-            spread_baseline_bps=spread.baseline,
-            spread_mad_bps=spread.mad,
+            data_as_of=signal_time,
+            spread_proxy_bps=spread.proxy if isfinite(spread.proxy) else None,
+            spread_baseline_bps=spread.baseline if isfinite(spread.baseline) else None,
+            spread_mad_bps=spread.mad if isfinite(spread.mad) else None,
             dollar_volume=bracket.prior_dollar_volume,
             quality_gate=gate,
-            sample_size=len(visible),
+            sample_size=i + 1,
             conflicts=feature.get("conflict_count", 0),
             higher_timeframe_trend=htf,
             evidence_status=EvidenceStatus.VALIDATED
-            if risk_validated_samples
+            if evidence is not None or legacy_count is not None
             else EvidenceStatus.UNVALIDATED,
-            evidence_trades=validated_trades,
-            assumed_edge_bps=(risk_assumed_edges or {}).get(style, 0),
-            idempotency_key=f"{strategy.name}|{symbol}|{market.timeframe}|{visible.ts.iloc[-1].isoformat()}",
+            evidence_trades=legacy_count or 0,
+            edge_evidence=evidence,
+            assumed_edge_bps=assumption if evidence is None else 0,
+            idempotency_key=f"{strategy.name}|{symbol}|{market.timeframe}|{signal_time.isoformat()}",
             cluster=clusters.get(symbol, symbol),
             share_unit=share_unit,
+            holding_bars=max_holding_bars,
         )
         # Boundary validation belongs in RiskEngine so malformed inputs are audited.
         return risk_engine.decide(fields, state, at=at, effective_cost=cost, execution_block=execution_block)
@@ -758,7 +793,7 @@ def run_backtest(
         for symbol, pos in positions.items():
             if terms.rules.instrument_type == "margin":
                 seconds = (at - pos.financed_at).total_seconds()
-                charge = pos.debt * terms.rules.borrow_rate_annual * seconds / (365 * 86400)
+                charge = borrow_charge(pos.debt, terms.rules, seconds)
                 pos.borrow += charge
                 total_borrow += charge
                 pos.financed_at = at
@@ -772,7 +807,7 @@ def run_backtest(
                     or (at - mark_times[symbol]).total_seconds() > markets[symbol].timeframe.seconds
                 ):
                     raise ValueError("missing effective funding mark")
-                charge = pos.bracket.direction * pos.entry.shares * mark * terms.rules.funding_bps / 10_000
+                charge = funding_charge(pos.entry.shares * mark, terms.rules, pos.bracket.direction)
                 pos.funding += charge
                 total_funding += charge
                 result.audit.append(Audit(at, symbol, "finance", "hypothetical_funding", amount=charge))
@@ -791,7 +826,7 @@ def run_backtest(
         if equity <= peak * (1 - capital.drawdown_halt_pct / 100):
             result.halted = True
 
-    def record(at, *, committed=None, risk=False):
+    def record(at, *, committed=None, risk=False, bar_day=None):
         nonlocal last_risk_equity
         market_value, owed, collateral, pnl, liabilities = account()
         equity = cash + market_value + owed
@@ -799,7 +834,7 @@ def run_backtest(
         if risk_engine is not None:
             last_risk_equity = equity
             try:
-                result.halted |= risk_engine.observe(risk_state(at))
+                result.halted |= risk_engine.observe(risk_state(at, bar_day=bar_day))
             except Exception:
                 result.halted = True
         if committed is None:
@@ -876,12 +911,15 @@ def run_backtest(
         closing = closes.get(at, ())
         opening = opens.get(at, ())
         active = trade_start is None or at >= trade_start
-        if risk_engine is not None:
-            day = at.tz_convert(NY).date()
-            if day != risk_day:
-                risk_day = day
-                risk_day_start = max(last_risk_equity, 1e-12)
-                risk_realised = 0.0
+        # An OHLC interval belongs to its start day. Intrabar extremes have no
+        # finer timestamp; never charge a preceding interval to a new baseline.
+        days = {bar.ts.tz_convert(NY).date() for _, _, bar in closing} if risk_engine else set()
+        closing_day = (
+            max(sorted(days), key=lambda day: day_baselines.get(day, risk_day_start)) if days else None
+        )
+        if risk_engine is not None and risk_day is None:
+            risk_day = at.tz_convert(NY).date()
+            day_baselines[risk_day] = risk_day_start
         for symbol, dividend in actions.get(at, ()):
             position = entitlements.pop((symbol, at), None)
             if position is None:
@@ -922,7 +960,7 @@ def run_backtest(
                     marks[symbol] = adverse
                 if terms:
                     update_gap_stress(symbol)
-            record(at, risk=True)
+            record(at, risk=True, bar_day=closing_day)
         for symbol, _, bar in closing:
             marks[symbol] = bar.close
             mark_times[symbol] = at
@@ -937,7 +975,16 @@ def run_backtest(
                 if bracket_exit:
                     sell(symbol, at, *bracket_exit)
                     if active:
-                        record(at, risk=True)
+                        record(at, risk=True, bar_day=closing_day)
+        if risk_engine is not None and active and closing:
+            record(at, committed=period_committed, bar_day=closing_day)
+        if risk_engine is not None:
+            day = at.tz_convert(NY).date()
+            if day != risk_day:
+                risk_day = day
+                risk_day_start = max(last_risk_equity, 1e-12)
+                day_baselines[day] = risk_day_start
+                risk_realised = 0.0
         if at in funding_times and positions:
             # Funding uses the mark before the next-open phase, even when opens share this timestamp.
             finance(at, funding_due=True)
@@ -947,10 +994,10 @@ def run_backtest(
                     sell(symbol, at, forced_price, "liquidation_funding")
                     liquidated.add(symbol)
                     record(at, risk=True)
-        if active and closing:
+        if active and closing and risk_engine is None:
             record(at, committed=period_committed)
         elif active and (actions.get(at) or payments.get(at) or at in funding_times):
-            record(at, risk=True)
+            record(at, risk=True, bar_day=closing_day)
         for symbol, i, bar in closing:
             if not active:
                 continue
@@ -977,6 +1024,7 @@ def run_backtest(
                             Levels(initial.stop, initial.target),
                             Levels(prior.stop, prior.target),
                             asset_costs[symbol],
+                            pos.funding + pos.borrow,
                         ),
                     )
                     if (
@@ -985,10 +1033,13 @@ def run_backtest(
                         and prior.direction * (bar.close - new.stop) > 0
                         and prior.direction * (new.target - bar.close) > 0
                     ):
-                        pos.bracket = replace(prior, stop=new.stop, target=new.target)
-                        result.audit.append(
-                            Audit(at, symbol, "order", "adaptive_bracket", new.stop, new.target)
-                        )
+                        if risk_engine is not None and prior.direction * (new.stop - prior.stop) < 0:
+                            result.audit.append(Audit(at, symbol, "reject", "adaptive_stop_widening"))
+                        else:
+                            pos.bracket = replace(prior, stop=new.stop, target=new.target)
+                            result.audit.append(
+                                Audit(at, symbol, "order", "adaptive_bracket", new.stop, new.target)
+                            )
             entry_cutoff = entry_cutoffs.get(symbol)
             if i + 1 < strategy.warmup_bars or (entry_cutoff is not None and at >= entry_cutoff):
                 continue
@@ -1080,10 +1131,15 @@ def run_backtest(
                     except Exception:
                         decision = risk_engine.decide({}, {}, at=at)
                     result.halted |= "kill_switch_engaged" in decision.reasons
-                    reasons = tuple(dict.fromkeys((block, *decision.reasons)))
+                    reasons = (
+                        decision.reasons
+                        if "kill_switch_engaged" in decision.reasons
+                        else tuple(dict.fromkeys((block, *decision.reasons)))
+                    )
                 for rejection in reasons:
                     reject(symbol, at, rejection)
             else:
+                reservation = None
                 encumbered = sum(asset_costs[s].commission_usd for s in positions)
                 market_value, owed, *_ = account()
                 share_unit = (
@@ -1123,9 +1179,15 @@ def run_backtest(
                         for risk_reason in decision.reasons:
                             reject(symbol, at, risk_reason)
                         continue
+                    reservation = decision.reservation_id
+                    result.audit.append(Audit(at, symbol, "risk_approval", decision.status))
+                    result.audit.append(
+                        Audit(at, symbol, "risk_reservation", "pending", amount=decision.collateral_usd)
+                    )
                     if "hypothetical_edge" in decision.reasons:
                         result.audit.append(Audit(at, symbol, "risk", "HYPOTHETICAL assumed edge"))
                     if result.halted or decision.leverage != (terms.multiplier if terms else 1):
+                        release_entry(reservation, symbol, at)
                         reject(
                             symbol, at, "drawdown_halt" if result.halted else "risk_leverage_requires_replay"
                         )
@@ -1153,6 +1215,8 @@ def run_backtest(
                         if not shares:
                             reason = fill_reason
                 if not shares:
+                    if reservation:
+                        release_entry(reservation, symbol, at)
                     reject(symbol, at, reason)
                     continue
                 side = "buy" if bracket.direction > 0 else "sell"
@@ -1176,6 +1240,8 @@ def run_backtest(
                             cost,
                             terms.config.stop_to_liquidation_buffer,
                         ):
+                            if reservation:
+                                release_entry(reservation, symbol, at)
                             reject(symbol, at, "stop_beyond_liquidation_buffer")
                             continue
                 executed = pos.entry
@@ -1194,6 +1260,10 @@ def run_backtest(
                     update_gap_stress(symbol)
                 day_trades[day] += 1
                 total_entries += 1
+                if reservation:
+                    if not risk_engine.finalize(reservation, risk_state(at), at=at):
+                        raise ArithmeticError("simulated entry failed reservation reconciliation")
+                    result.audit.append(Audit(at, symbol, "risk_reservation", "filled"))
                 record(at, risk=True)
     if risk_engine is not None:
         for symbol, bracket in entries.items():
@@ -1214,5 +1284,8 @@ def run_backtest(
             result.halted |= "kill_switch_engaged" in decision.reasons
             for reason in decision.reasons:
                 reject(symbol, at, reason)
+    if risk_engine is not None and result.audit:
+        cutoff = result.audit[0].at
+        result.audit.insert(0, Audit(cutoff, "*", "risk_assumptions", json.dumps(risk_engine.assumptions())))
     result.pending_orders = tuple(sorted(entries.keys() | exits.keys()))
     return result

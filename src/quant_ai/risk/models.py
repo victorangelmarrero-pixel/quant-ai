@@ -27,6 +27,18 @@ class RiskInput(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
 
+class EdgeEvidence(RiskInput):
+    train_end: AwareDatetime
+    strategy_id: str = Field(min_length=1)
+    cost_id: str = Field(min_length=1)
+    net_per_trade: float
+    uncertainty: float = Field(ge=0)
+    n: int = Field(ge=1, strict=True)
+    source: str = Field(min_length=1)
+    symbol: str = Field(min_length=1)
+    timeframe: Timeframe
+
+
 class OrderProposal(RiskInput):
     symbol: str = Field(min_length=1)
     asset_class: AssetClass
@@ -36,24 +48,26 @@ class OrderProposal(RiskInput):
     side: Literal[1, -1]
     collateral_usd: float = Field(ge=0)
     leverage: int = Field(ge=1, le=10, strict=True)
-    instrument: Literal["spot", "margin", "perp"] = "spot"
+    instrument: Literal["spot", "margin", "perp", "leveraged_etf"] = "spot"
     entry_ref: float = Field(gt=0)
     stop: float = Field(gt=0)
     target: float = Field(gt=0)
     data_as_of: AwareDatetime  # start of the completed signal bar
-    spread_proxy_bps: float = Field(ge=0)
-    spread_baseline_bps: float = Field(ge=0)
-    spread_mad_bps: float = Field(default=0, ge=0)
+    spread_proxy_bps: float | None = Field(ge=0)
+    spread_baseline_bps: float | None = Field(ge=0)
+    spread_mad_bps: float | None = Field(default=0, ge=0)
     dollar_volume: float = Field(ge=0)  # last completed bar before the proposed execution
     quality_gate: QualityGate
     sample_size: int = Field(ge=0, strict=True)  # available completed signal bars
     conflicts: int = Field(ge=0, strict=True)
     higher_timeframe_trend: Literal[-1, 0, 1] = 0
     evidence_status: EvidenceStatus = EvidenceStatus.UNVALIDATED
+    edge_evidence: EdgeEvidence | None = None
     evidence_trades: int = Field(default=0, ge=0, strict=True)
     assumed_edge_bps: float = Field(default=0, ge=0)
     idempotency_key: str = Field(min_length=1)
     cluster: str = Field(min_length=1)
+    holding_bars: int = Field(default=24, ge=1, strict=True)
     share_unit: float = Field(default=1, gt=0)
 
 
@@ -67,6 +81,10 @@ class PositionExposure(RiskInput):
 
 
 class PortfolioState(RiskInput):
+    account_id: str = Field(min_length=1)
+    session_id: str = Field(min_length=1)
+    version: int = Field(ge=0, strict=True)
+    as_of: AwareDatetime
     equity: float = Field(ge=0)
     cash: float = Field(ge=0)
     positions: tuple[PositionExposure, ...] = ()
@@ -109,6 +127,10 @@ class RiskDecision(RiskInput):
     collateral_usd: float = 0
     leverage: int = 0
     reasons: tuple[str, ...]
+    reservation_id: str | None = None
+    requested_instrument: str | None = None
+    effective_instrument: str | None = None
+    rule_provenance: str | None = None
     label: Literal["HYPOTHETICAL"] = "HYPOTHETICAL"
 
 
