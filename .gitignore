@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+data/
+*.parquet
+*.duckdb
+*.log
+.DS_Store
+# Third-party reference material is not part of this repo (see docs/REFERENCES.md)
+references/
