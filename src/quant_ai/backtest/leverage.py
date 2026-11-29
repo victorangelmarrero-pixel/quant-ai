@@ -150,7 +150,7 @@ def _path_inputs(markets, start, end):
     return frames
 
 
-def ruin_bootstrap(markets, strategy, *, config, seed=0, **options):
+def ruin_bootstrap(markets, strategy, *, config, seed=0, _portfolio_statistics=False, **options):
     """Re-simulate exchangeable synchronized OHLC ratio blocks, including prior-close gaps."""
     market_frames = _path_inputs(markets, options.pop("trade_start", None), options.pop("as_of", None))
     options.pop("entry_cutoffs", None)
@@ -182,7 +182,7 @@ def ruin_bootstrap(markets, strategy, *, config, seed=0, **options):
         0, n - block, size=(config.bootstrap_samples, (length + block - 1) // block)
     )
     indices = (windows[:, :, None] + np.arange(block)).reshape(config.bootstrap_samples, -1)[:, :length]
-    ruin, terminal = [], []
+    ruin, terminal, drawdowns, liquidations, filled = [], [], [], [], []
     for draw in indices:
         paths = []
         for market, frame, ratios in zip(markets, market_frames, arrays, strict=True):
@@ -206,17 +206,37 @@ def ruin_bootstrap(markets, strategy, *, config, seed=0, **options):
             if "synthetic daily-reset ETF exhausted" not in str(error):
                 raise
             ruin.append(True)
+            drawdowns.append(1.0)
+            liquidations.append(False)
+            filled.append(False)
             terminal.append(-options["capital"].starting_capital_usd if "capital" in options else -100)
             continue
         risk = result.risk_marks
+        if _portfolio_statistics:
+            equity = np.array([result.starting_capital, *(mark.equity for mark in risk)])
+            drawdowns.append(float((1 - equity / np.maximum.accumulate(equity)).max()))
+            liquidations.append(bool(getattr(result, "liquidation_count", 0)))
+            filled.append(any(fill.reason in {"entry", "participation_reduced"} for fill in result.fills))
         got_ruin = getattr(result, "ruin", False) or any(
             mark.equity <= result.starting_capital * config.ruin_floor for mark in risk
         )
         ruin.append(got_ruin)
         terminal.append((risk[-1].equity if risk else result.starting_capital) - result.starting_capital)
-    return report | {
-        "resampled_ruin_fraction": float(np.mean(ruin)),
-        "terminal_pnl_cvar_05_usd": expected_shortfall(terminal),
-        "samples": len(ruin),
-        "status": "conditional resampling",
-    }
+    return (
+        report
+        | {
+            "resampled_ruin_fraction": float(np.mean(ruin)),
+            "terminal_pnl_cvar_05_usd": expected_shortfall(terminal),
+            "samples": len(ruin),
+            "status": "conditional resampling",
+        }
+        | (
+            {
+                "max_drawdown_p95": float(np.quantile(drawdowns, 0.95)),
+                "resampled_liquidation_fraction": float(np.mean(liquidations)),
+                "fill_path_fraction": float(np.mean(filled)),
+            }
+            if _portfolio_statistics
+            else {}
+        )
+    )

@@ -37,3 +37,19 @@ coverage and survivorship bias. The short cache is suitable for exercising resea
 The default verdict is **NO SUPPORTED PROFITABILITY CLAIM**.
 
 Status and next steps: `PROJECT_STATE.md`. Design: `ARCHITECTURE.md`.
+
+### Phase 5 offline portfolio research
+
+```bash
+python -m quant_ai.portfolio plan --capital 100 --profile aggressive --as-of 2026-11-27T18:00:00Z
+python -m quant_ai.portfolio plan --capital 100 --assume-edge-bps day_trading=250 --json
+python -m quant_ai.backtest adaptive-exits --symbols SPY --timeframe 1d --json
+python -m quant_ai.risk kill-switch status
+python -m quant_ai.risk kill-switch engage
+python -m quant_ai.risk kill-switch reset --confirm RESET-RISK-KILL-SWITCH
+```
+
+These commands use cached data and simulated costs. The planner defaults to 1× and
+keeps the full allocation in cash when no candidate has a positive validated edge.
+The style assumption is an explicit hypothetical gross-return input. Risk decisions
+and the kill switch persist in the selected data directory.

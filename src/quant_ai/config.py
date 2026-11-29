@@ -227,6 +227,93 @@ class LeverageConfig(BaseModel):
         return self
 
 
+class RiskProfile(BaseModel):
+    """Research constraint set. Fractions are relative to current equity."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    trade_risk: float = Field(gt=0, le=0.10)
+    daily_loss: float = Field(gt=0, le=1)
+    drawdown: float = Field(gt=0, le=1)
+    total_loss: float = Field(gt=0, le=1)
+    max_leverage: int = Field(ge=1, le=10, strict=True)
+    allocation: float = Field(gt=0, le=1)
+    reserve: float = Field(ge=0, lt=1)
+    asset_exposure: float = Field(gt=0, le=10)
+    cluster_exposure: float = Field(gt=0, le=10)
+    gross_exposure: float = Field(gt=0, le=10)
+    net_exposure: float = Field(gt=0, le=10)
+    max_positions: int = Field(ge=1, strict=True)
+    max_daily_trades: int = Field(ge=1, strict=True)
+
+
+class PortfolioConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    profile: Literal["conservative", "balanced", "aggressive"] = "aggressive"
+    conservative: RiskProfile = RiskProfile(
+        trade_risk=0.01,
+        daily_loss=0.03,
+        drawdown=0.15,
+        total_loss=0.20,
+        max_leverage=2,
+        allocation=0.25,
+        reserve=0.20,
+        asset_exposure=0.50,
+        cluster_exposure=0.65,
+        gross_exposure=1.6,
+        net_exposure=1.2,
+        max_positions=4,
+        max_daily_trades=3,
+    )
+    balanced: RiskProfile = RiskProfile(
+        trade_risk=0.025,
+        daily_loss=0.075,
+        drawdown=0.30,
+        total_loss=0.40,
+        max_leverage=4,
+        allocation=0.5,
+        reserve=0.1,
+        asset_exposure=2,
+        cluster_exposure=2.5,
+        gross_exposure=3.6,
+        net_exposure=3,
+        max_positions=6,
+        max_daily_trades=6,
+    )
+    aggressive: RiskProfile = RiskProfile(
+        trade_risk=0.10,
+        daily_loss=0.20,
+        drawdown=0.50,
+        total_loss=0.75,
+        max_leverage=10,
+        allocation=1,
+        reserve=0,
+        asset_exposure=10,
+        cluster_exposure=10,
+        gross_exposure=10,
+        net_exposure=10,
+        max_positions=10,
+        max_daily_trades=12,
+    )
+    correlation_threshold: float = Field(0.7, gt=0, le=1)
+    correlation_window: int = Field(60, ge=20, strict=True)
+    fractional_assumed: bool = True
+    min_order_usd: float = Field(1, gt=0)
+
+    @model_validator(mode="after")
+    def _nested(self):
+        for smaller, larger in ((self.conservative, self.balanced), (self.balanced, self.aggressive)):
+            for name in RiskProfile.model_fields:
+                a, b = getattr(smaller, name), getattr(larger, name)
+                if a < b if name == "reserve" else a > b:
+                    raise ValueError("risk profiles must be nested")
+        return self
+
+    @property
+    def limits(self) -> RiskProfile:
+        return getattr(self, self.profile)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -237,6 +324,7 @@ class Settings(BaseModel):
     data: DataConfig = DataConfig()
     capital: CapitalConfig = CapitalConfig()
     leverage: LeverageConfig = LeverageConfig()
+    portfolio: PortfolioConfig = PortfolioConfig()
 
     @model_validator(mode="after")
     def _execution_unavailable(self):

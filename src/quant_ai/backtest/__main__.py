@@ -10,6 +10,7 @@ import pandas as pd
 from pydantic import ValidationError
 
 from quant_ai.backtest import HISTORICAL, NO_CLAIM, SYNTHETIC
+from quant_ai.backtest.adaptive_exits import compare_exits
 from quant_ai.backtest.anomaly_validation import validate_anomalies
 from quant_ai.backtest.engine import RAW, SPLIT_ADJUSTED, MarketSeries, run_backtest
 from quant_ai.backtest.metrics import summarize
@@ -49,6 +50,19 @@ def _synthetic(market):
 
 def _brief(command, report):
     print(report["label"])
+    if command == "adaptive-exits":
+        print(report["study"])
+        print(report["claim"])
+        print(report["status"])
+        for window in report["windows"]:
+            selected, fixed = window["test_selected"], window["test_fixed"]
+            print(
+                f"{selected['start']} | {window['selected']} | "
+                f"trades {selected['trade_count']}/{fixed['trade_count']} | "
+                f"net USD {selected['net_profit_usd']:.2f}/{fixed['net_profit_usd']:.2f} | "
+                f"{'insufficient sample' if selected['insufficient_sample'] else 'meets sample counts'}"
+            )
+        return
     print(f"survivorship_bias: {report['survivorship_bias']}")
     claim = report["claim"]
     print(claim["verdict"] if isinstance(claim, dict) else claim)
@@ -130,7 +144,9 @@ def _brief(command, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("run", "validate", "anomalies", "smallaccount", "leverage"))
+    parser.add_argument(
+        "command", choices=("run", "validate", "anomalies", "smallaccount", "leverage", "adaptive-exits")
+    )
     parser.add_argument("--symbols", nargs="+", help="space- or comma-separated watchlist symbols")
     parser.add_argument("--timeframe", choices=[*(tf.value for tf in Timeframe), "all"], default="1d")
     strategies = {s.name: s for s in default_strategies()}
@@ -145,6 +161,8 @@ def main():
     parser.add_argument("--funding-bps", type=float, help="Hypothetical funding per perp interval")
     parser.add_argument("--as-of", help="ISO 8601 cutoff. Dates or timestamps without offsets use UTC.")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--train-bars", type=int, default=150)
+    parser.add_argument("--test-bars", type=int, default=60)
     parser.add_argument("--data-dir", type=Path, default=Path(os.getenv("QUANT_AI_DATA_DIR", "./data")))
     parser.add_argument("--watchlist", type=Path, default=Path("config/watchlist.toml"))
     args = parser.parse_args()
@@ -217,6 +235,15 @@ def main():
                 instrument_types=INSTRUMENTS if args.instrument_type == "all" else (args.instrument_type,),
                 positions=positions or POSITIONS,
                 funding_bps=args.funding_bps,
+            )
+        elif args.command == "adaptive-exits":
+            report = compare_exits(
+                markets,
+                strategy,
+                capital=capital,
+                train_bars=args.train_bars,
+                test_bars=args.test_bars,
+                **options,
             )
         elif args.command == "validate":
             report = validate_strategy(markets, strategy, capital=capital, spy=spy, **options)

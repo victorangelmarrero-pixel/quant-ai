@@ -1,5 +1,11 @@
 # Review log
 
+## Phase 5 verification (Codex implementation, Claude verification; NOT independently audited)
+- 350 tests pass (286 prior untouched + 64 new), ruff/format clean. Plan CLI on real cache: aggressive $100 profile => 100% CASH (all 12 opportunities UNVALIDATED; most daily candidates are shorts => `instrument_unavailable`; spread-proxy and higher-timeframe conflicts also reject). Hypothetical `--assume-edge-bps` runs also stay cash (shorts unavailable, min-order) = no forced trades.
+- Kill switch: engaged/cleared via CLI in a temp dir; reset refused without `--confirm RESET-RISK-KILL-SWITCH`; the engine exposes no reset API (test asserts). Limitation: the token is a static string and the journal is a local DuckDB file => software guardrail, not tamper-proof.
+- Not done: independent Codex audit of `risk/`, `portfolio/`, `adaptive_exits.py` and the engine risk-gating hook (recommended before relying on fail-closed claims). `instrument_unavailable` reason is overloaded (short side vs instrument eligibility): rename to finer-grained reasons.
+- Live smoke tests (network) not run.
+
 ## Phase 4C independent audit (Codex gpt-6.2-sol, medium, read-only): 1 critical, 5 high, 4 medium, 1 low
 Verdict from the audit: NOT yet a safe foundation for leverage simulation; fix cutoff, risk ledger, corporate-action accounting and validation gates first. Status: ALL 11 FINDINGS FIXED test-first by Codex in the combined Phase 4D task (Part A; 17 regression tests in tests/test_backtest_audit.py, each failed before the fix per Codex, pass now). Claude verification: 286 tests pass, ruff clean, three existing engine tests changed because they encoded audited behavior (forming bar now exposes its open only; ex-date dividend is a receivable; post-exit dividend attributed to the trade), reviewed and accepted. The audit fixes themselves are NOT re-audited by a second model. Findings are Codex-reported, reproduction relies on Codex's failing-before evidence.
 | ID | Status |

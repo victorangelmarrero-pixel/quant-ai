@@ -66,3 +66,10 @@ def carrying_liquidation(pos, cost: AssetCosts, terms: SimulationTerms):
         exit_fee_fraction=exit_fraction,
         prepaid_fraction=prepaid,
     )
+
+
+def stop_within_liquidation_buffer(raw, stop, boundary, direction, cost, buffer):
+    entry_price = cost.price(raw, direction)
+    stop_price = cost.price(stop, -direction)
+    boundary_price = cost.price(boundary, -direction)
+    return direction * (entry_price - stop_price) <= buffer * direction * (entry_price - boundary_price)

@@ -56,3 +56,17 @@ class CostModel(BaseModel):
 
     def for_asset(self, asset_class: AssetClass) -> AssetCosts:
         return getattr(self, asset_class.value)
+
+
+def net_stop_loss(raw, stop, shares, cost, direction=1):
+    """4C modeled loss at the stop, including both sides of friction."""
+    notional = raw * shares
+    return shares * (raw - stop) * direction + notional * cost.round_trip_fraction(
+        notional, direction, exit_ratio=stop / raw
+    )
+
+
+def stop_budget_notional(raw, stop, budget, cost, direction=1):
+    fixed = 2 * cost.commission_usd
+    variable_per_share = net_stop_loss(raw, stop, 1, cost, direction) - fixed
+    return max(0, budget - fixed) * raw / variable_per_share

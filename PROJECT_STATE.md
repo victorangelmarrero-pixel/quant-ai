@@ -1,5 +1,5 @@
 # Project state
-**Phase 4D (audit fixes + leverage research/capital optimisation) implemented and verified; awaiting approval. Result on cached data: every profile `NO CONFIGURATION PASSES`; NO SUPPORTED PROFITABILITY CLAIM. Leverage is hypothetical simulation only; live leverage unreachable.**
+**Phase 5 (risk management + portfolio optimisation) implemented and verified; awaiting approval. On cached data the $100 aggressive plan holds 100% CASH (no validated edge). Live execution disabled. Data-acquisition proposal written (docs/DATA_ACQUISITION_PROPOSAL.md), NOT approved, nothing downloaded.**
 **Phase 4B (audit remediation) complete, awaiting approval for Phase 4C. All 7 high findings fixed; M6 partial (FDR deferred); see REVIEW_LOG.md.**
 Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 
@@ -62,3 +62,14 @@ Leverage is now a permanent configurable RESEARCH/SIMULATION requirement (1x-10x
 - Larger historical datasets (esp. multi-year daily for many symbols incl. delisted, deeper crypto/perp data with funding history) require your approval before any download; free-source limits documented in DATA_SOURCES.md.
 - Phase 4D code (leverage engine/optimiser) has not had its own independent audit.
 - Phase 5 (risk engine/portfolio optimisation) and Phase 7 (broker verification: Robinhood products, Puerto Rico eligibility, min collateral/orders, fees, margin rules, official API) remain.
+
+## Phase 5 summary
+- `risk/` (fail-closed RiskEngine, frozen conservative/balanced/aggressive profiles, net-stop volatility sizing with shrinkage of the edge toward zero, stale/spread-proxy/liquidity/signal checks, exposure/cluster/leverage/liquidation-buffer limits, daily-loss/drawdown/total-loss limits, duplicate-order prevention, append-only DuckDB audit, persistent kill switch with CLI-only token reset), `portfolio/` (multi-style ranking, same-asset consolidation, as-of correlation clusters, constrained allocator with explicit CASH, 4D stress replay), `backtest/adaptive_exits.py` (causal ExitPolicy: vol-scaled, trailing, break-even, time-decay; walk-forward; cached SPY study kept fixed policy), optional risk gating inside the backtest engine (risk_engine=None byte-identical).
+- CLIs: `python -m quant_ai.portfolio plan ...`, `python -m quant_ai.risk kill-switch {status,engage,reset}`.
+- Tests: 350 passed (286 + 64), 2 live deselected; ruff clean; no existing test changed. Verified by Claude (suite, plan output, kill switch lifecycle).
+- Default research profile aggressive (user's high risk tolerance); hard invariants not profile-dependent.
+
+## Limitations / next
+- Spread is an OHLC proxy; sizing depends on a 30-trade shrinkage prior and assumed costs; short-window correlation is noisy; kill switch is a software guardrail; Phase 5 not independently audited.
+- Binding constraint remains DATA: see docs/DATA_ACQUISITION_PROPOSAL.md (decisions needed: Tier 0 approval + symbol list, Tier 1 pairs, Alpaca yes/no, Binance yes/no, size budget).
+- Still pending: Phase 6 dashboard, Phase 7 broker verification (Robinhood, Puerto Rico, min collateral, fees, API), Phase 8 local AI, Phase 9 validation, Phase 10 optional live (separate authorization).

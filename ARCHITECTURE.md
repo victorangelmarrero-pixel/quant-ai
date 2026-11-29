@@ -118,3 +118,70 @@ same strategy at 1x on the same dates, collateral request and profile. ETF scena
 daily-reset marks from the underlying and use its original strategy signals. The report
 includes cash and separate eligible underlying universes for margin, perpetual and ETF
 scenarios. See [Leverage research](docs/LEVERAGE_RESEARCH.md).
+
+## Phase 5 offline risk and portfolio planning
+
+The risk engine is a decision gate for research and paper simulation. An order carries
+the completed signal bar's start time, quality and evidence status, prior-bar dollar
+volume, and a two-bar Corwin–Schultz spread proxy in basis points. Freshness uses the
+market calendar. The spread gate compares the proxy with a trailing median and MAD
+and with the assumed full spread. Intraday US session boundaries and missing bar
+pairs are excluded from the spread calculation. The proxy uses OHLC ranges and has
+no live bid/ask or executable depth information.
+
+The frozen defaults below are research scenarios. Position caps apply to collateral
+per proposal. Asset, cluster, and portfolio exposure limits apply to notional. The
+daily loss and drawdown thresholds can be configured when a profile is constructed.
+The replay uses the New York calendar date for account-day loss and trade counts.
+
+| Profile | Net stop budget | Daily loss | Drawdown | Total loss | Leverage ceiling | Position cap | Cash reserve |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Conservative | 1% | 3% | 15% | 20% | 2× | 25% | 20% |
+| Balanced | 2.5% | 7.5% | 30% | 40% | 4× | 50% | 10% |
+| Aggressive (research default) | 10% | 20% | 50% | 75% | 10× | 100% | 0% |
+
+The assumed minimum order is $1 for spot and fractional access is configurable.
+The gate requires at least 30 completed signal bars, a minimum prior-bar dollar
+volume of $1,000, and the applicable 4C participation rate. Margin and perpetual
+research also use the 4D instrument bounds and stop-to-liquidation buffer.
+Spot stays at 1×. The risk gate can only reduce or reject a proposal.
+
+A loss breach latches the kill switch during a risk mark or decision. DuckDB stores
+switch events and append-only decision records in `data/risk.duckdb`. Each decision
+records the input hash and ordered reasons. Approving a proposal reserves its
+idempotency key permanently and its fingerprint within a 24-hour window. Approval
+and its audit entry share a transaction. A journal failure rejects the proposal.
+The CLI reset appends a manual switch event and requires the explicit
+`RESET-RISK-KILL-SWITCH` token. Replay can use an in-memory journal for an isolated
+experiment. Filesystem access to the local DuckDB file remains an administrative
+trust boundary.
+
+Sizing uses an ATR stop with the 4C net-stop loss calculation, a zero-mean shrinkage
+prior equivalent to 30 trades, a quarter-Kelly ceiling, and profile, liquidity and
+instrument caps. The planner ranks day, swing, momentum, mean-reversion and anomaly
+candidates by net edge per unit of volatility plus estimation uncertainty. Cached
+candidates carry unvalidated evidence and zero allocation by default. Style-specific
+gross return assumptions opt into a **HYPOTHETICAL** scenario. The proxy for uncertainty
+in those scenarios is volatility. The sample standard error for measured evidence
+uses the supplied trade variance and count and can understate serial dependence.
+
+The allocator successively sizes candidates against marginal covariance, keeps one
+sleeve per asset and reports the residual as cash. Return correlations use completed
+daily bars, pairwise aligned on UTC bar-start date. Pairs with insufficient overlap
+get no diversification credit. Equity and crypto sessions have different endpoints
+and correlations are noisy in a short rolling window. The reported volatility is a
+common-horizon approximation. Conditional portfolio stress reuses 4D synchronized
+OHLC-block re-simulation with frozen allocations and a single entry per asset.
+It reports 95th-percentile maximum drawdown, 5% terminal P&L expected shortfall,
+liquidation and ruin fractions. Mixed signal timeframes use a common daily stress
+clock when aligned data permit. Mixed instrument terms or unaligned source clocks
+can make stress metrics unavailable. Fractional access, fills and trading costs
+remain assumptions at $100.
+
+In the replay, the optional risk gate uses the same proposal decisions before fills
+and observes the existing ledger's intrabar, close, open and post-fill risk marks.
+The fixed-bracket path remains the default. Adaptive ATR brackets, ATR trails,
+cost-aware break-even and time decay update after a completed bar has resolved its
+existing bracket. Updated levels apply to the next bar. The walk-forward study
+selects from a fixed five-policy grid on training windows and compares only the
+frozen selection and the fixed policy on each purged holdout.

@@ -13,3 +13,6 @@
 - Leverage: default 1x. Leverage is a configurable RESEARCH/SIMULATION feature (1x-10x, instrument-restricted; see docs/LEVERAGE_RESEARCH.md, Phase 4D); live leveraged execution stays disabled until backtests, paper trading, broker verification and explicit user approval. Never assume leverage creates edge; optimise size and leverage jointly; reject leverage that lacks out-of-sample risk-adjusted evidence.
 - Shorts, arbitrage needing capital/borrow, and institutional strategies are NOT assumed accessible. Fractional shares/crypto are an ASSUMPTION until verified in Phase 7. Research-only execution until explicitly approved.
 - Guard against overtrading and account depletion (cash reserve, trade limits, drawdown halt). All calculations local, no paid LLM calls.
+
+## Risk tolerance (user-stated, Phase 5)
+Starting capital $100 with HIGH risk tolerance: do not impose unnecessarily conservative RESEARCH constraints; evaluate aggressive allocations/leverage objectively. Hard safety invariants are NOT negotiable by profile: kill switch, stale-data/liquidity/spread checks, fail-closed risk engine, live execution disabled, no unvalidated profitability claims, never force trades to hit a return target (cash is valid).
