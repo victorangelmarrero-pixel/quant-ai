@@ -1,5 +1,11 @@
 # Review log
 
+## Phase 4C verification (Codex implementation, Claude verification)
+- Implementation: one Codex task (gpt-6.2-sol, medium). NOT independently reviewed by a second model; an independent Codex audit of `backtest/` is recommended before any performance claim is relied on.
+- Claude verification: 249 tests pass (198 preserved with no edits to existing tests, 51 new), Ruff + format clean, CLI run on real cached data (all 4 subcommands), determinism confirmed (identical JSON on re-run), one real SPY trade hand-checked against raw cached bars (signal prev close 669.22 -> fill at next open 669.99 + 1.5 bps = 670.09; $15.00 notional), leverage/shorts rejected at construction, no network/broker/LLM imports in `backtest/` (test + grep).
+- Not run: 2 live smoke tests (no downloads this phase).
+- Result on real cached data: NO SUPPORTED PROFITABILITY CLAIM; all 2,250 anomaly hypotheses (all series/timeframes) below the 30-independent-event minimum; strategy windows 0-10 closed trades.
+
 ## Phase 4B remediation status (Codex implementation, gpt-6.2-sol medium; verified by Claude)
 Verification by Claude after the Codex run: `pytest` 198 passed / 2 live deselected (all tmp-file tests ran), `ruff check` and `ruff format --check` clean, scanner CLI runs on the migrated local cache, removed test lines reviewed (replaced by equal or stronger assertions; see list in PROJECT_STATE.md). Live smoke tests NOT re-run (no new downloads allowed this phase).
 | ID | Status | Notes |

@@ -67,6 +67,8 @@ class Momentum(Strategy):
         )
         out["long_entry"] = (zmom >= p.mom_z) & (m["macd"] > 0)
         out["short_entry"] = (zmom <= -p.mom_z) & (m["macd"] < 0)
+        out["exit_long"] = m["macd"] < 0
+        out["exit_short"] = m["macd"] > 0
         out["avoid"] = False
         out["stop_dist"] = p.stop_atr * at
         out["tp_dist"] = p.tp_r * p.stop_atr * at

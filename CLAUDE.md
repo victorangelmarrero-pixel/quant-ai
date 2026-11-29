@@ -6,3 +6,10 @@
 - Work one phase at a time; stop at phase end with a concise report and wait for approval.
 - Use Codex only for targeted reviews of critical modules (math, backtest, risk, security, broker). Log in `REVIEW_LOG.md`. No auto-review loops.
 - Update `PROJECT_STATE.md` after each milestone. Avoid reading whole repos; search narrowly.
+
+## Permanent requirement: SMALL-ACCOUNT-FIRST ($100)
+- Default starting capital $100; position-size studies $5, $10, $15, $20, $25, $50; account-size studies $25-$1000.
+- Net-of-cost edge decides everything: reject trades whose expected edge is eaten by spread/slippage/fees. Cash is a valid position; never force a trade.
+- Leverage: default 1x. Leverage is a configurable RESEARCH/SIMULATION feature (1x-10x, instrument-restricted; see docs/LEVERAGE_RESEARCH.md, Phase 4D); live leveraged execution stays disabled until backtests, paper trading, broker verification and explicit user approval. Never assume leverage creates edge; optimise size and leverage jointly; reject leverage that lacks out-of-sample risk-adjusted evidence.
+- Shorts, arbitrage needing capital/borrow, and institutional strategies are NOT assumed accessible. Fractional shares/crypto are an ASSUMPTION until verified in Phase 7. Research-only execution until explicitly approved.
+- Guard against overtrading and account depletion (cash reserve, trade limits, drawdown halt). All calculations local, no paid LLM calls.

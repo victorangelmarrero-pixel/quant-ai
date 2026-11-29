@@ -71,8 +71,11 @@ class Strategy(ABC):
 
     @abstractmethod
     def compute(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Causal features + boolean flags: long_entry, short_entry, avoid, stop_dist, tp_dist
-        (or tp_long/tp_short), atr, close. Index matches df."""
+        """Causal features and flags on the same index as df.
+
+        Includes long_entry, short_entry, exit_long, exit_short, avoid,
+        stop_dist, tp_dist, atr and close.
+        """
 
     @abstractmethod
     def describe(self, row: pd.Series, side: int) -> list[str]: ...

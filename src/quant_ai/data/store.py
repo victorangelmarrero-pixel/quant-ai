@@ -90,9 +90,12 @@ class MarketStore:
         now: datetime | None = None,
         *,
         asset_class: AssetClass | None = None,
+        relabel: bool = True,
     ) -> pd.DataFrame:
-        """Bars with start in [start, end). Relabel rows over 24h past their market close."""
+        """Bars with start in [start, end). With relabel=False, preserve stored provenance."""
         df = self._read(venue, symbol, tf, start, end)
+        if not relabel:
+            return df
         ac = asset_class or (AssetClass.EQUITY if venue == "yahoo" else AssetClass.CRYPTO)
         valid = df["ts"].notna()
         if ac.is_us_session:

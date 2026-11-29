@@ -24,7 +24,8 @@ from quant_ai.data.validation import ValidationReport
 
 HEURISTIC_NOTE = (
     "Statistical observation under stated thresholds; not a prediction, probability, "
-    "or expected return. multiple_testing: not controlled."
+    "or expected return. multiple_testing: not controlled in scanner heuristics. "
+    "Offline anomaly validation applies Benjamini-Hochberg to its configured family."
 )
 
 

@@ -17,7 +17,7 @@ All sources are free, public, keyless. No paid API, brokerage credential or acco
 - Stored `open/high/low/close` for Yahoo = **split-adjusted as of fetch date, not dividend-adjusted** (`auto_adjust=False`). Yahoo's `Adj Close` is deliberately **not stored**: it is restated after every dividend and would silently go stale in an incremental cache.
 - Daily rows carry `dividend` (cash per share) and `split_ratio` (e.g. 4.0 for 4:1); empty means none reported. Total-return/adjusted series are computed locally and deterministically from these columns in the research phase.
 - **Restatements.** Incremental updates re-fetch the last `overlap_bars` completed observations. A price revision beyond `restatement_tolerance` (1e-4) or a changed action triggers a refetch covering the full cached span. Equity intraday updates also check the provider's completed daily action feed and record the actions reconciled for each timeframe. A replacement must cover all cached and newly observed timestamps, agree with the triggering fetch, and pass completeness, integrity, and freshness checks. An unverified replacement produces an error and preserves the previous snapshot.
-- Intraday equity bars carry null dividend and split fields. Scan-time action attribution uses cached daily bars once those bars have closed. Historical universe membership, delistings, and symbol changes are deferred to the backtesting phase.
+- Intraday equity bars carry null dividend and split fields. Scan-time action attribution uses cached daily bars once those bars have closed. Backtests use the current watchlist. Historical universe membership, delistings, and symbol changes are unavailable.
 
 ## Providers
 ### Yahoo Finance (`yahoo`, via `yfinance`), equities and ETFs
@@ -33,3 +33,17 @@ All sources are free, public, keyless. No paid API, brokerage credential or acco
 
 ## Not yet collected (needed by later phases, incl. the anomaly engine)
 Bid/ask quotes, order-book snapshots, funding rates, open interest/basis, multi-venue prices, news and earnings timestamps, economic calendar, fundamentals. Each will record venue, data class and ingest time like OHLCV.
+
+
+## Backtest interpretation
+
+Coverage is the most recent cached revision, filtered on bar end at the chosen cutoff.
+The cache holds no archival point-in-time vintages. The universe contains today's
+watchlist symbols and is survivorship-biased. Yahoo's split-restated history is already
+on one share-price scale, so the simulator applies no additional split share adjustment.
+A later provider restatement can still change old replay inputs, and a split cannot be
+reconstructed on the original share scale from the current cache. Simulated dividend
+entitlement is the quantity held before the ex-session open. The ledger credits the cash
+when the daily record closes, using the ex-date as a proxy for payment date. An intraday
+exit before the dividend becomes observable keeps its original trade record. The later
+dividend is recorded as a separate cash credit and enters portfolio returns.

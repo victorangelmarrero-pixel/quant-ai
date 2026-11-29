@@ -1,8 +1,8 @@
 # Strategy and detector registry
 
 Everything below is an **unproven research hypothesis**. Parameters are untuned defaults.
-No profitability, win rate or probability is claimed until Phase 4 validation (out-of-sample,
-walk-forward, costs, multiple-testing control). Signals are computed on the close of a
+The backtester defaults to **NO SUPPORTED PROFITABILITY CLAIM**. Preliminary strategy
+evidence requires the chronological test window to pass every claim gate. Signals are computed on the close of a
 completed bar `t` and only exist from that bar's close; assumed execution (next-bar open,
 costs, slippage) is modelled in Phase 4. Short signals are research-only.
 
@@ -27,7 +27,7 @@ Multi-timeframe: a higher-timeframe trend (EMA20/50) enters only from bars whose
 | `volatility_spike` | 12-bar vol / preceding 100-bar vol >= 2.5 | none |
 | `potential_overreaction` | move z >= 4 within last 6 contiguous bars, first 40-100% retrace | against the move |
 | `regime_transition` | ADX/DI trend vs range with hysteresis, confirmed on 3 consecutive bars | none |
-| `correlation_breakdown` (pairs) | Fisher-z drop of 20-bar vs prior 100-bar return correlation >= 3, prior corr >= 0.6, scaled by actual paired counts | none |
+| `correlation_breakdown` (pairs) | Scaled Fisher-transform correlation drop score >= 3 (20-bar vs prior 100-bar, prior corr >= 0.6, actual paired counts) | none |
 | `relative_strength` (vs benchmark) | 20-bar cumulative paired return difference minus prior median drift, scaled by prior robust sigma and paired count, \|z\| >= 3 | with the outperformance |
 
 Artefact handling: quality gate (errors, stale, <150 bars => series skipped); gaps and
@@ -39,8 +39,23 @@ Closing-bar, zero-volume, and thin-volume observations are flagged. Rejected eve
 
 Each episode emits at its first trigger. Cross-series windows keep missing slots in the coverage
 denominator and require the configured minimum paired fraction (default 80%) in both windows.
-Event evidence reports paired counts. The statistics are screening scores with overlapping tests
-and serial dependence. `multiple_testing: not controlled`. Phase 4C will address FDR and calibration.
+Event evidence reports paired counts. The live scanner uses overlapping screening scores with
+serial dependence. Its `multiple_testing: not controlled` caveat applies to scanner rankings.
+
+Offline validation replays each first trigger over all cached completed history. It measures
+directional returns from the first eligible open after the event is known to the last held close
+and separates artefacts. For unbiased events it tests continuation and reversal by move direction.
+When the event lacks a move direction, it uses that bar's open-to-close move. Flat moves stay
+unscored. Pair hypotheses measure the first leg, and short-direction returns are research
+observations. Event windows within a hypothesis are spaced by at least the holding horizon.
+
+Circular block shifts compare each observed mean against unconditional same-series returns
+of the same horizon. Benjamini–Hochberg controls FDR across the configured detector, symbol,
+timeframe, horizon and direction family under its dependence assumptions. The report also
+includes Bonferroni-adjusted p-values. Candidate evidence requires at least 30 independent
+events by default, BH significance, positive mean net return, and positive mean net return in
+the chronological second half. Rotations assume an approximately stationary null. Short
+histories, gaps, dependent hypotheses and limited permutation resolution reduce power.
 
 ## Not available (no data yet; they never emit events)
 cross_exchange_arbitrage, etf_dislocation, funding_rate_anomaly, order_book_imbalance, lead_lag.

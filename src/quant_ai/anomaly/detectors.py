@@ -386,8 +386,8 @@ def _cross_event(a, b, m, i, detector, kind, value, threshold, window, **kw) -> 
 
 class CorrelationBreakdown(CrossSeriesDetector):
     """Short-window return correlation falls well below the preceding long-window correlation.
-    z = Fisher-transform difference. Windows are serially dependent, so z overstates
-    significance: treat as a screening statistic only."""
+    The scaled Fisher-transform difference is a screening score. Empirical return tests
+    and multiple-testing correction are performed separately in offline validation."""
 
     name = "correlation_breakdown"
 

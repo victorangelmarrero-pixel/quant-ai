@@ -1,4 +1,5 @@
 # Project state
+**Phase 4C (backtesting + statistical validation) implemented and verified; awaiting approval. Verdict on cached data: NO SUPPORTED PROFITABILITY CLAIM (samples far too small). Next planned: 4D leverage research (docs/LEVERAGE_RESEARCH.md).**
 **Phase 4B (audit remediation) complete, awaiting approval for Phase 4C. All 7 high findings fixed; M6 partial (FDR deferred); see REVIEW_LOG.md.**
 Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 
@@ -35,3 +36,18 @@ walk-forward, Monte Carlo, FDR/multiple-testing control for detectors, benchmark
 - Equity data: split/dividend accounting for prices/quantities/cash, point-in-time universe and delistings (survivorship), pre-2022 calendar.
 - Statistics: multiple-testing control (FDR), out-of-sample/walk-forward framework, calibrated significance for detectors (M6 partial).
 - Known limits retained: single-writer storage, one-shot scanner, heuristic ranking weights and assumed costs (unvalidated).
+
+## Requirement update (during Phase 4C)
+Leverage is now a permanent configurable RESEARCH/SIMULATION requirement (1x-10x, instrument-restricted), planned as Phase 4D; documented in docs/LEVERAGE_RESEARCH.md, CLAUDE.md, ROADMAP.md. The running Phase 4C Codex task still rejects `leverage_enabled=True` by construction (acceptable: 4C engine is unleveraged); 4D replaces this with `leverage_simulation_enabled` + an always-rejected `live_leverage_allowed`. ARCHITECTURE.md pointer to be added after the 4C task finishes (avoid edit collision).
+
+## Phase 4C summary
+- New `src/quant_ai/backtest/` (engine, costs, metrics, anomaly_validation, validation, smallaccount, CLI `python -m quant_ai.backtest {run,validate,anomalies,smallaccount}`); `CapitalConfig` ($100 start, $5-$50 positions, $25-$1000 accounts, 20% reserve, 25% position cap, drawdown halt, leverage/shorts rejected); strategies gained causal `exit_long/exit_short`; anomaly caveat text updated (BH-FDR now applied in validation, scanner heuristic still uncontrolled).
+- Engine rules: signal at close t, fill at t+1 open + spread/slippage, absolute brackets, gap-through-stop fills at open, ambiguous bar => stop first, no price improvement on targets, long-only, no leverage, cash reserve, edge-consumed-by-costs rejection, dividends credited, drawdown halt, full audit trail. Costs and fractional access are ASSUMPTIONS.
+- Tests: 249 passed (198 existing untouched + 51 new), 2 live deselected. Ruff clean.
+- Real cached data supports only mechanics checks: 345 daily / 577 hourly / ~1,478 5m bars per US symbol, ~719 crypto bars; 0-10 trades per strategy window; max 18 independent events per anomaly hypothesis (need 30). Survivorship bias present (watchlist universe).
+- M6 closed in framework terms (empirical permutation/bootstrap + BH-FDR across 2,250 hypotheses); no detector has yet shown evidence.
+
+## Remaining blockers / next
+- Data depth: need far more history (esp. intraday/crypto 5m: Kraken ~2.5 days) via a larger, user-approved data download before any claim is possible; delisted symbols for survivorship.
+- Independent Codex audit of `backtest/` recommended; liquidity uses prior-bar dollar volume (assumption); costs assumed.
+- Phase 4D leverage simulation; Phase 5 risk engine/optimization; Phase 7 broker verification (fractional shares, min orders, eligibility) remain.

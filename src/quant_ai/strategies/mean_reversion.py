@@ -58,6 +58,8 @@ class MeanReversion(Strategy):
         out[["upper", "lower"]] = bb[["upper", "lower"]]
         out["long_entry"] = low_x & calm
         out["short_entry"] = high_x & calm
+        out["exit_long"] = c >= bb["mid"]
+        out["exit_short"] = c <= bb["mid"]
         out["avoid"] = (low_x | high_x) & ~calm & a["adx"].notna()
         out["stop_dist"] = p.stop_atr * at
         out["tp_dist"] = (bb["mid"] - c).abs()  # distance to the midpoint

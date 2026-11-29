@@ -59,6 +59,34 @@ class DataConfig(BaseModel):
     restatement_tolerance: float = Field(default=1e-4, gt=0)
 
 
+class CapitalConfig(BaseModel):
+    """Small-account defaults. Fractional trading is an ASSUMPTION pending Phase 7 broker verification."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    starting_capital_usd: float = Field(100, gt=0)
+    position_sizes_usd: tuple[float, ...] = (5, 10, 15, 20, 25, 50)
+    account_sizes_usd: tuple[float, ...] = (25, 50, 100, 250, 500, 1000)
+    min_cash_reserve_pct: float = Field(20, ge=0, le=100)
+    max_position_pct_of_equity: float = Field(25, gt=0, le=100)
+    max_open_positions: int = Field(4, ge=1)
+    max_trades_per_day: int = Field(3, ge=1)
+    drawdown_halt_pct: float = Field(30, gt=0, le=100)
+    leverage_enabled: bool = False
+    allow_shorts: bool = False
+    fractional_assumed: bool = True
+    min_order_usd: float = Field(1.0, gt=0)  # ASSUMPTION
+    crypto_min_notional_usd: float = Field(1.0, gt=0)  # ASSUMPTION
+
+    @model_validator(mode="after")
+    def _validate_capital(self):
+        if self.leverage_enabled or self.allow_shorts:
+            raise ValueError("leverage and short selling are unavailable")
+        for grid in (self.position_sizes_usd, self.account_sizes_usd):
+            if not grid or min(grid) <= 0 or len(set(grid)) != len(grid):
+                raise ValueError("capital grids require unique positive amounts")
+        return self
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -67,6 +95,7 @@ class Settings(BaseModel):
     ai: AIConfig = AIConfig()
     risk: RiskDefaults = RiskDefaults()
     data: DataConfig = DataConfig()
+    capital: CapitalConfig = CapitalConfig()
 
     @model_validator(mode="after")
     def _execution_unavailable(self):

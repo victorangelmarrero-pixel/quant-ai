@@ -64,6 +64,8 @@ class TrendFollowing(Strategy):
         )
         out["long_entry"] = up & confirmed & (a["plus_di"] > a["minus_di"])
         out["short_entry"] = dn & confirmed & (a["minus_di"] > a["plus_di"])
+        out["exit_long"] = c < f
+        out["exit_short"] = c > f
         out["avoid"] = (up | dn) & ~confirmed & a["adx"].notna()
         out["stop_dist"] = p.stop_atr * at
         out["tp_dist"] = p.tp_r * p.stop_atr * at
