@@ -53,3 +53,16 @@ These commands use cached data and simulated costs. The planner defaults to 1× 
 keeps the full allocation in cash when no candidate has a positive validated edge.
 The style assumption is an explicit hypothetical gross-return input. Risk decisions
 and the kill switch persist in the selected data directory.
+
+## Dashboard (Phase 6B)
+Local, dark-themed Streamlit + Plotly terminal over read-only research outputs and an isolated simulated paper account.
+
+```bash
+pip install -e ".[dashboard]"      # streamlit + plotly (free, local)
+scripts/run_dashboard.sh           # http://127.0.0.1:8501 ; stop with Ctrl-C
+```
+- Modes: **Backtest** (historical research outputs), **Paper** (simulated account in `data/paper/`, no broker), **Live** (visibly locked; `paper.LIVE_ENABLED` is a constant `False`).
+- Pages: Overview, Paper Trading, Strategy Lab, Opportunities (scanner + candlestick asset detail), Trade History, Capital (deposits, TWR/MWR, hypothetical projections), Risk Center, System Health.
+- It reads `data/reports/*/results.json`, `data/manifest.json`, research snapshots and the risk journal **read-only**; it never opens `quant.duckdb`, never writes research data, and never changes the kill switch.
+- Optional delayed Yahoo quotes (free) refresh every 60 s in Paper mode and can be toggled off. Free data is never labelled real-time.
+- Paper v1 limits: long-only, 1x, manual orders, assumed 8 bps/side costs, fail-closed on stale data / kill switch / insufficient cash. Quant AI does not auto-trade (no validated edge). Phase 7 wires validated engine decisions and broker verification.

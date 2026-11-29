@@ -1,5 +1,6 @@
 # Project state
 **STATUS (2026-11-29): Phase 5 audit remediation complete and verified (428 tests, Ruff clean). HISTORICAL DATA ACQUISITION IS IN PROGRESS (Tier 0 Yahoo complete; Tier 1 Coinbase running in background). Evaluation phase NOT started; no backtest/anomaly/leverage conclusions exist on the expanded data.**
+- Phase 6B dashboard built (Claude, no Codex): `src/quant_ai/dashboard/` (calc, sources, paper, quotes, theme, app), `scripts/run_dashboard.sh`, 60 dashboard tests incl. all pages x modes, calc verified against `results.json`. Not visually screenshot-verified. Depends on: full evaluate/account runs (running), per-trade ledger export (not yet), Phase 7 broker/live wiring.
 - Tier 0 Yahoo: 200 series, 448 requests, 0 errors, daily from 2000 + 1h 700d / 5m 55d / 1m 25d (Yahoo hard limits). Data dir ~43 MB (budget 2 GB, hard stop 1.6 GB).
 - Tier 1 Coinbase (15 USD pairs x 1d/1h/5m/1m): runner `scripts/run_tier1.sh` (log `data/logs/tier1.log`, resumable via `data/manifest.json`). Throughput raised 0.7 -> ~3.9 req/s (keep-alive + 4 workers, shared 5 req/s cap vs documented 10/s public limit).
 - Real-data defects fixed: Yahoo backfill false restatement; Yahoo intraday window clamp + per-series failure isolation; Coinbase connection-per-request latency.

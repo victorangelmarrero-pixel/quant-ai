@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+dashboard = ["streamlit>=1.40", "plotly>=5.24"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -35,3 +36,6 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/quant_ai/dashboard/*" = ["E501", "E701", "E702"]  # dense UI layout code
