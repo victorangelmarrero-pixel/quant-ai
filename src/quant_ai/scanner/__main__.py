@@ -86,11 +86,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="show component scores and all evidence")
     ap.add_argument("--refresh", action="store_true", help="update cached data first (network)")
     ap.add_argument("--force", action="store_true", help="ignore the per-series result cache")
-    ap.add_argument("--dry-run", action="store_true", help="do not write scanner state")
+    ap.add_argument("--dry-run", action="store_true", help="replay without reading or writing scanner state")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.dry_run and a.refresh:
+        ap.error("--refresh writes cached data and cannot be combined with --dry-run")
     settings = load_settings()
-    store = MarketStore(Path(settings.data_dir))
+    store = MarketStore(Path(settings.data_dir), read_only=a.dry_run)
     cfg = load_scanner_config(a.config)
     wl = load_watchlist(a.watchlist)
     tfs = [Timeframe(t) for t in a.timeframes.split(",")] if a.timeframes else None

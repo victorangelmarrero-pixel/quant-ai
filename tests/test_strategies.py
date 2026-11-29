@@ -92,7 +92,8 @@ def test_mean_reversion_long_with_midpoint_target():
     df = stretched_down()
     s = evaluate(MeanReversion(), df)
     assert s.classification is Classification.LONG_CANDIDATE, s.evidence
-    assert s.stop_price < s.reference_price < s.take_profit  # target = band midpoint above price
+    assert s.stop_price < s.reference_price < s.take_profit
+    assert s.take_profit == pytest.approx(sum(df["close"].iloc[-20:]) / 20, rel=1e-13)
 
 
 def test_mean_reversion_avoids_extremes_inside_trends():
@@ -161,14 +162,19 @@ def test_strategy_features_have_no_lookahead(cls):
 
 
 @pytest.mark.parametrize("cls", STRATS)
-def test_signal_on_bar_t_ignores_later_bars(cls):
+def test_signal_on_bar_t_ignores_later_bars(cls, monkeypatch):
     full = synth(320, seed=21, vol=0.003, drift=0.0006)
     st = cls()
     for k in (150, 220, 300):
         a = st.evaluate(full.iloc[:k].reset_index(drop=True), "X", TF, known(full.iloc[:k]))
         mut = full.copy()
         mut.loc[k:, ["open", "high", "low", "close"]] *= 3.0
-        b = st.evaluate(mut.iloc[:k].reset_index(drop=True), "X", TF, known(mut.iloc[:k]))
+        full_features = st.compute(mut)
+        prefix = full.iloc[:k]
+        with monkeypatch.context() as patch:
+            # Evaluate the same bar using the feature row from a full-history computation.
+            patch.setattr(st, "compute", lambda bars, features=full_features: features.loc[bars.index])
+            b = st.evaluate(prefix, "X", TF, known(prefix))
         assert a == b
 
 
@@ -190,3 +196,20 @@ def test_htf_uses_completed_bars_only():
     if at_or_after:
         assert not base.iloc[at_or_after].equals(alt.iloc[at_or_after])  # visible once closed
     assert trend_state(htf).iloc[-1] == 1.0
+
+
+@pytest.mark.parametrize("drift", [0.004, -0.004])
+def test_unusable_candidate_stop_or_target_fails_closed(drift):
+    st = TrendFollowing()
+    st.p = st.p.model_copy(update={"stop_atr": 1000.0})
+    signal = evaluate(st, uptrend(drift=drift))
+    assert signal.classification is Classification.INSUFFICIENT_DATA
+    assert "stop and target" in signal.evidence[0]
+
+
+def test_undefined_entry_indicator_fails_closed():
+    df = synth(100)
+    df[["open", "close", "high", "low"]] = 100.0
+    signal = evaluate(Momentum(), df)
+    assert signal.classification is Classification.INSUFFICIENT_DATA
+    assert "mom_z" in signal.evidence[0]

@@ -26,6 +26,8 @@ class ModeTransitionError(Exception):
 
 def transition(current: TradingMode, target: TradingMode, confirmation: str | None = None) -> TradingMode:
     """Return the new mode, or raise. Fails closed: anything unexpected is rejected."""
+    if not isinstance(current, TradingMode):
+        raise ModeTransitionError(f"unknown current mode: {current!r}")
     if not isinstance(target, TradingMode):
         raise ModeTransitionError(f"unknown mode: {target!r}")
     if target in LIVE_CAPABLE and target != current and confirmation != CONFIRM_TOKEN:

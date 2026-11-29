@@ -1,5 +1,5 @@
 # Project state
-**Phase 3: Strategy engine + anomaly scanner v1: complete, awaiting user approval for Phase 4.**
+**Phase 4B (audit remediation) complete, awaiting approval for Phase 4C. All 7 high findings fixed; M6 partial (FDR deferred); see REVIEW_LOG.md.**
 Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 
 ## Done in Phase 3
@@ -22,3 +22,16 @@ Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 ## Next
 Phase 4 start: targeted Codex audit (calendar logic, restatement logic, signal timing, look-ahead), then backtesting lab,
 walk-forward, Monte Carlo, FDR/multiple-testing control for detectors, benchmark comparison.
+
+## Phase 4A/4B summary
+- Phase 4A: independent Codex audit (0 critical, 7 high, 8 medium, 4 low). Phase 4B: Codex implemented fixes test-first (22 targeted high-severity cases failed before, pass now); Claude verified.
+- Tests: 198 deterministic passed (includes tmp-file tests), 2 live smoke not re-run. Ruff + format clean. No new dependencies or datasets. Local `data/` and test fixtures migrated by rename to the reversible `id-<hex>` layout.
+- Existing tests modified (all strengthened): RSI Wilder reference (SMA seed), ADX flat-zero, relative-strength onset inside retention window, dry-run state test (table absence), alert registry test (market bars), real-data determinism (full result), exact mean-reversion midpoint, strategy future-mutation test.
+- Repo-history defect found and fixed: `src/quant_ai/data/` was never committed before this phase (ignore rule `data/`); now committed.
+
+## Remaining blockers before a backtesting engine (Phase 4C)
+- Signal-to-order-to-fill contract (entry only after signal availability, next-bar execution), conservative same-bar stop/target ordering, explicit exit/invalidation predicates, position sizing, portfolio/cash ledger.
+- Costs: commissions, spread, slippage, liquidity (scanner cost score is heuristic only).
+- Equity data: split/dividend accounting for prices/quantities/cash, point-in-time universe and delistings (survivorship), pre-2022 calendar.
+- Statistics: multiple-testing control (FDR), out-of-sample/walk-forward framework, calibrated significance for detectors (M6 partial).
+- Known limits retained: single-writer storage, one-shot scanner, heuristic ranking weights and assumed costs (unvalidated).

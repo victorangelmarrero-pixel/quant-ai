@@ -6,15 +6,14 @@ Conventions
 - Insufficient history yields NaN (never a guess). Zero denominators yield NaN, except where
   a limit is mathematically defined (documented per function). +/-inf is converted to NaN.
 - Inputs are completed bars. Pass `quant_ai.data.calendar.completed_bars` output.
-- EMA/Wilder smoothing are seeded with the first valid value (pandas ewm, adjust=False) and
-  emitted only after `n` observations; the first values differ slightly from SMA-seeded
-  textbook versions and converge geometrically.
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+
+from quant_ai.data.calendar import is_early_close
 
 
 def _f(s: pd.Series) -> pd.Series:
@@ -30,12 +29,28 @@ def sma(s: pd.Series, n: int) -> pd.Series:
 
 
 def ema(s: pd.Series, n: int) -> pd.Series:
+    """Pandas EMA with adjust=False, seeded by the first value; emit after n observations."""
     return _f(s).ewm(span=n, adjust=False, min_periods=n).mean()
 
 
 def wilder(s: pd.Series, n: int) -> pd.Series:
-    """Wilder's smoothing (alpha = 1/n)."""
-    return _f(s).ewm(alpha=1.0 / n, adjust=False, min_periods=n).mean()
+    """Seed with n consecutive observations' SMA, then use alpha=1/n. Gaps restart warmup."""
+    x = _f(s).to_numpy()
+    out = np.full(len(x), np.nan)
+    count, total, average = 0, 0.0, np.nan
+    for i, value in enumerate(x):
+        if not np.isfinite(value):
+            count, total, average = 0, 0.0, np.nan
+            continue
+        if count < n:
+            count += 1
+            total += value
+            if count == n:
+                average = total / n
+        else:
+            average += (value - average) / n
+        out[i] = average
+    return pd.Series(out, index=s.index, name=s.name)
 
 
 def log_returns(close: pd.Series) -> pd.Series:
@@ -66,8 +81,10 @@ def macd(close: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9) -> p
 
 
 def true_range(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Series:
-    h, lo, pc = _f(high), _f(low), _f(close).shift(1)
-    return pd.concat([h - lo, (h - pc).abs(), (lo - pc).abs()], axis=1).max(axis=1, skipna=True)
+    h, lo, c = _f(high), _f(low), _f(close)
+    pc = c.shift(1)
+    tr = pd.concat([h - lo, (h - pc).abs(), (lo - pc).abs()], axis=1).max(axis=1, skipna=True)
+    return tr.where(h.notna() & lo.notna() & c.notna())
 
 
 def atr(high: pd.Series, low: pd.Series, close: pd.Series, n: int = 14) -> pd.Series:
@@ -98,9 +115,12 @@ def adx(high: pd.Series, low: pd.Series, close: pd.Series, n: int = 14) -> pd.Da
     up, down = h.diff(), -lo.diff()
     plus_dm = up.where((up > down) & (up > 0), 0.0).where(up.notna())
     minus_dm = down.where((down > up) & (down > 0), 0.0).where(down.notna())
-    a = atr(high, low, close, n)
-    pdi = (100.0 * _safe_div(wilder(plus_dm, n), a)).where(a.notna())
-    mdi = (100.0 * _safe_div(wilder(minus_dm, n), a)).where(a.notna())
+    tr = true_range(h, lo, close)
+    available = up.notna() & down.notna() & tr.notna() & _f(close).shift(1).notna()
+    a = wilder(tr.where(available), n)
+    plus, minus = wilder(plus_dm.where(available), n), wilder(minus_dm.where(available), n)
+    pdi = (100.0 * _safe_div(plus, a)).mask((a == 0) & plus.notna(), 0.0)
+    mdi = (100.0 * _safe_div(minus, a)).mask((a == 0) & minus.notna(), 0.0)
     denom = pdi + mdi
     dx = (100.0 * (pdi - mdi).abs() / denom.where(denom > 0)).where(denom > 0, 0.0)
     dx = dx.where(pdi.notna() & mdi.notna())
@@ -129,9 +149,15 @@ def relative_volume_tod(df: pd.DataFrame, tz: str, sessions: int = 20) -> pd.Ser
     local = df["ts"].dt.tz_convert(tz)
     slot = local.dt.hour * 60 + local.dt.minute
     v = _f(df["volume"])
-    base = v.groupby(slot).transform(
-        lambda x: x.shift(1).rolling(sessions, min_periods=max(5, sessions // 2)).median()
+    reference = v
+    if tz == "America/New_York":
+        early = {day: is_early_close(day) for day in local.dt.date.unique()}
+        reference = v.mask(local.dt.date.map(early))
+    normal = reference.dropna()
+    medians = normal.groupby(slot).transform(
+        lambda x: x.rolling(sessions, min_periods=max(5, sessions // 2)).median()
     )
+    base = medians.reindex(v.index).groupby(slot).transform(lambda x: x.ffill().shift())
     return _safe_div(v, base)
 
 

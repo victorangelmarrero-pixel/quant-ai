@@ -16,6 +16,7 @@ from quant_ai.anomaly.base import (
     Detector,
     SeriesContext,
 )
+from quant_ai.data.calendar import expected_bar_starts
 
 NO_NEWS = "No news/earnings data yet: the move may be fundamentally justified."
 
@@ -32,7 +33,7 @@ class AbnormalMove(Detector):
     def detect(self, ctx: SeriesContext) -> list[AnomalyEvent]:
         p, z, r = ctx.params, ctx.move_z, ctx.r1
         out = []
-        for i in ctx.tail_indices(z.abs() >= p.move_z, z):
+        for i in ctx.tail_indices(z.abs() >= p.move_z):
             atr = ctx.atr_prior.iloc[i]
             c0 = ctx.close.iloc[i - 1]
             ev = [f"1-bar return {r.iloc[i]:+.2%}, robust z {z.iloc[i]:+.1f} (threshold {p.move_z:g})"]
@@ -75,7 +76,7 @@ class FlashCrashCandidate(Detector):
         zw = R / (sigma1.shift(w - 1) * np.sqrt(w))
         mask = valid & (zw <= -p.flash_z) & (R <= -p.flash_min_drop)
         out = []
-        for i in ctx.tail_indices(mask, zw):
+        for i in ctx.tail_indices(mask):
             start = c.iloc[i - w]
             lo = low.iloc[i - w + 1 : i + 1].min()
             span = start - lo
@@ -115,7 +116,7 @@ class FlashCrashCandidate(Detector):
             & (recovered >= 0.9)
             & ~mask.fillna(False)
         )
-        for i in ctx.tail_indices(wmask, wick / sigma1):
+        for i in ctx.tail_indices(wmask):
             out.append(
                 ctx.event(
                     self.name,
@@ -147,7 +148,7 @@ class UnusualVolume(Detector):
         rv = ctx.rvol
         lz = ind.robust_zscore(np.log(v.where(v > 0)), p.volume_window, p.mp(p.volume_window))
         out = []
-        for i in ctx.tail_indices((rv >= p.volume_rvol) & (lz >= p.volume_z), rv):
+        for i in ctx.tail_indices((rv >= p.volume_rvol) & (lz >= p.volume_z)):
             r, mz = ctx.r1.iloc[i], ctx.move_z.iloc[i]
             ev = [
                 f"relative volume {rv.iloc[i]:.1f}x (threshold {p.volume_rvol:g}x); "
@@ -184,7 +185,7 @@ class StatisticalDeviation(Detector):
         p, c = ctx.params, ctx.close
         z = ind.zscore(c, p.dev_window, exclude_current=True, min_periods=p.mp(p.dev_window))
         out = []
-        for i in ctx.tail_indices(z.abs() >= p.dev_z, z):
+        for i in ctx.tail_indices(z.abs() >= p.dev_z):
             s = _sign(z.iloc[i])
             a = ctx.adx.iloc[i]
             conf = []
@@ -218,7 +219,7 @@ class VolatilitySpike(Detector):
         rl = ind.rolling_volatility(ctx.r1, p.vol_long, min_periods=p.mp(p.vol_long)).shift(p.vol_short)
         ratio = rs / rl.where(rl > 0)
         out = []
-        for i in ctx.tail_indices(ratio >= p.vol_ratio, ratio):
+        for i in ctx.tail_indices(ratio >= p.vol_ratio):
             out.append(
                 ctx.event(
                     self.name,
@@ -246,25 +247,25 @@ class PotentialOverreaction(Detector):
     def detect(self, ctx: SeriesContext) -> list[AnomalyEvent]:
         p, z, c = ctx.params, ctx.move_z, ctx.close
         n, out = len(ctx.df), []
-        best: dict[int, tuple[float, int, float]] = {}
-        for t in range(max(1, n - p.lookback_bars), n):
-            cands = [s for s in range(max(1, t - p.over_horizon), t) if abs(z.iloc[s]) >= p.move_z]
-            if not cands:
+        cutoff = max(1, n - p.lookback_bars - 1)
+        clean = ctx.bars["contiguous"] & ~ctx.bars["session_first"]
+        for s in range(max(1, cutoff - p.over_horizon), n - 1):
+            if not abs(z.iloc[s]) >= p.move_z:
                 continue
-            s = max(cands, key=lambda k: abs(z.iloc[k]))
             move = c.iloc[s] - c.iloc[s - 1]
             if move == 0:
                 continue
-            retrace = float((c.iloc[s] - c.iloc[t]) * np.sign(move) / abs(move))
-            if p.over_retrace_min <= retrace <= 1.0:
-                best[t] = (retrace, s, float(np.sign(move)))
-        if not best:
-            return out
-        by_src: dict[int, int] = {}
-        for t, (_, s, _) in best.items():
-            by_src[s] = max(by_src.get(s, t), t)
-        for s, t in by_src.items():
-            retrace, _, sgn = best[t]
+            sgn = np.sign(move)
+            for t in range(s + 1, min(n, s + p.over_horizon + 1)):
+                if not clean.iloc[t]:
+                    break
+                retrace = float((c.iloc[s] - c.iloc[t]) * sgn / abs(move))
+                if p.over_retrace_min <= retrace <= 1.0:
+                    break
+            else:
+                continue
+            if not clean.iloc[t] or t < cutoff:
+                continue
             rv = ctx.rvol.iloc[s]
             conf = []
             if pd.notna(rv) and rv < 1.0:
@@ -276,6 +277,7 @@ class PotentialOverreaction(Detector):
                     t,
                     retrace,
                     p.over_retrace_min,
+                    source_bar_ts=ctx.df["ts"].iloc[s].to_pydatetime(),
                     move_direction=int(-sgn),
                     bias=int(-sgn),
                     evidence=(f"move of z={z.iloc[s]:+.1f} {t - s} bar(s) ago, {retrace:.0%} retraced",),
@@ -283,7 +285,7 @@ class PotentialOverreaction(Detector):
                     caveats=(NO_NEWS, "bias is a reversal hypothesis only"),
                 )
             )
-        return out
+        return sorted(out, key=lambda e: e.bar_ts)
 
 
 class RegimeTransition(Detector):
@@ -300,7 +302,9 @@ class RegimeTransition(Detector):
         raw[(a["adx"] >= p.regime_adx_trend) & (a["plus_di"] < a["minus_di"])] = "TREND_DOWN"
         raw[a["adx"] < p.regime_adx_range] = "RANGE"
         out, cur, cand, cnt = [], None, None, 0
-        for v in raw:
+        for v, contiguous in zip(raw, ctx.bars["contiguous"], strict=True):
+            if not contiguous:
+                cand, cnt = None, 0
             if v is not None and v == v:
                 if v == cur:
                     cand, cnt = None, 0
@@ -312,13 +316,15 @@ class RegimeTransition(Detector):
                     cand, cnt = v, 1
                     if p.regime_confirm <= 1:
                         cur, cand, cnt = v, None, 0
+            else:
+                cand, cnt = None, 0
             out.append(cur)
         return pd.Series(out, index=raw.index, dtype=object)
 
     def detect(self, ctx: SeriesContext) -> list[AnomalyEvent]:
         p, reg = ctx.params, self.regimes(ctx)
         out, n = [], len(reg)
-        for i in range(max(1, n - p.lookback_bars), n):
+        for i in range(max(1, n - p.lookback_bars - 1), n):
             prev, cur = reg.iloc[i - 1], reg.iloc[i]
             if cur is not None and prev is not None and cur != prev:
                 adx = ctx.adx["adx"].iloc[i]
@@ -343,9 +349,39 @@ class RegimeTransition(Detector):
 
 # ------------------------------------------------------------------ cross-series detectors
 def _aligned_returns(a: SeriesContext, b: SeriesContext) -> pd.DataFrame:
-    x = pd.DataFrame({"ts": a.df["ts"], "ra": a.r1.to_numpy()})
-    y = pd.DataFrame({"ts": b.df["ts"], "rb": b.r1.to_numpy()})
-    return x.merge(y, on="ts", how="inner").reset_index(drop=True)
+    start = max(a.df["ts"].iloc[0], b.df["ts"].iloc[0])
+    end = min(a.df["ts"].iloc[-1], b.df["ts"].iloc[-1])
+    grid = expected_bar_starts(a.asset_class, a.timeframe, start, end)
+    if a.asset_class.is_us_session != b.asset_class.is_us_session:
+        grid = grid.intersection(expected_bar_starts(b.asset_class, b.timeframe, start, end))
+    return pd.DataFrame(
+        {
+            "ra": pd.Series(a.r1.to_numpy(), index=a.df["ts"]).reindex(grid),
+            "rb": pd.Series(b.r1.to_numpy(), index=b.df["ts"]).reindex(grid),
+        }
+    )
+
+
+def _cross_starts(mask: pd.Series, lookback: int) -> list[int]:
+    starts = mask & ~mask.shift(fill_value=False)
+    indices = np.flatnonzero(starts.to_numpy())
+    return indices[indices >= len(starts) - 1 - lookback].tolist()
+
+
+def _cross_event(a, b, m, i, detector, kind, value, threshold, window, **kw) -> AnomalyEvent:
+    ts = m.index[i]
+    j, k = a.df["ts"].searchsorted(ts), b.df["ts"].searchsorted(ts)
+    event = a.event(
+        detector,
+        kind,
+        j,
+        value,
+        threshold,
+        comparison_symbol=b.symbol,
+        source_bar_ts=m.index[i - window + 1].to_pydatetime(),
+        **kw,
+    )
+    return event.model_copy(update={"known_at": max(event.known_at, b.known_at(k))})
 
 
 class CorrelationBreakdown(CrossSeriesDetector):
@@ -368,40 +404,47 @@ class CorrelationBreakdown(CrossSeriesDetector):
             m = _aligned_returns(a, b)
             if len(m) < p.corr_long + p.corr_short:
                 continue
+            paired = m.notna().all(axis=1)
+            short_n = paired.rolling(p.corr_short).sum()
+            long_n = paired.rolling(p.corr_long).sum().shift(p.corr_short)
             rs = ind.rolling_corr(m["ra"], m["rb"], p.corr_short, p.mp(p.corr_short))
             rl = ind.rolling_corr(m["ra"], m["rb"], p.corr_long, p.mp(p.corr_long)).shift(p.corr_short)
-            dz = (np.arctanh(rl.clip(-0.999, 0.999)) - np.arctanh(rs.clip(-0.999, 0.999))) / np.sqrt(
-                1.0 / (p.corr_long - 3) + 1.0 / (p.corr_short - 3)
+            se = np.sqrt(1.0 / (long_n.where(long_n > 3) - 3) + 1.0 / (short_n.where(short_n > 3) - 3))
+            dz = (np.arctanh(rl.clip(-0.999, 0.999)) - np.arctanh(rs.clip(-0.999, 0.999))) / se
+            coverage_ok = (long_n >= p.mp(p.corr_long)) & (short_n >= p.mp(p.corr_short))
+            mask = (
+                paired & coverage_ok & (rl >= p.corr_min_long) & ((rl - rs) >= p.corr_drop) & (dz >= p.corr_z)
             )
-            mask = (rl >= p.corr_min_long) & ((rl - rs) >= p.corr_drop) & (dz >= p.corr_z)
-            n = len(m)
-            for i in range(max(0, n - p.lookback_bars), n):
-                if bool(mask.iloc[i]):
-                    ts = m["ts"].iloc[i]
-                    j = a.df.index[a.df["ts"] == ts][0]
-                    out.append(
-                        a.event(
-                            self.name,
-                            "correlation",
-                            j,
-                            dz.iloc[i],
-                            p.corr_z,
-                            symbol=f"{a_sym}~{b_sym}",
-                            bias=0,
-                            evidence=(
-                                f"corr {rl.iloc[i]:.2f} (prior {p.corr_long} bars) fell to "
-                                f"{rs.iloc[i]:.2f} (last {p.corr_short}); Fisher z {dz.iloc[i]:.1f}",
-                            ),
-                            caveats=("overlapping windows: z overstates significance",),
-                        )
+            for i in _cross_starts(mask, p.lookback_bars):
+                out.append(
+                    _cross_event(
+                        a,
+                        b,
+                        m,
+                        i,
+                        self.name,
+                        "correlation",
+                        dz.iloc[i],
+                        p.corr_z,
+                        p.corr_long + p.corr_short,
+                        symbol=f"{a_sym}~{b_sym}",
+                        evidence=(
+                            f"corr {rl.iloc[i]:.2f} fell to {rs.iloc[i]:.2f}; Fisher z {dz.iloc[i]:.1f}",
+                            f"aligned coverage: {long_n.iloc[i]:g}/{p.corr_long} prior, "
+                            f"{short_n.iloc[i]:g}/{p.corr_short} recent",
+                        ),
+                        caveats=(
+                            "serial dependence and overlapping tests",
+                            "multiple_testing: not controlled",
+                        ),
                     )
+                )
         return out
 
 
 class RelativeStrengthAnomaly(CrossSeriesDetector):
-    """Cumulative return difference vs a benchmark over `rs_window` bars, scaled by the robust
-    sigma of 1-bar differences measured BEFORE the window; |z| >= rs_z. Bias follows the sign
-    (relative-strength persistence hypothesis, unvalidated)."""
+    """Cumulative paired return difference minus prior median drift, scaled by prior
+    robust sigma and the square root of the paired count. Bias follows the residual."""
 
     name = "relative_strength"
 
@@ -419,27 +462,39 @@ class RelativeStrengthAnomaly(CrossSeriesDetector):
             if len(m) < p.robust_window + w:
                 continue
             d = m["ra"] - m["rb"]
-            S = d.rolling(w, min_periods=p.mp(w)).sum()
+            n = d.rolling(w).count()
+            ref = d.shift(w).rolling(p.robust_window, min_periods=p.mp(p.robust_window))
+            drift = ref.median()
+            baseline_n = d.notna().rolling(p.robust_window).sum().shift(w)
+            total = d.rolling(w, min_periods=p.mp(w)).sum()
+            excess = total - n * drift
             sigma = ind.robust_sigma(d, p.robust_window, p.mp(p.robust_window)).shift(w - 1)
-            z = S / (sigma * np.sqrt(w))
-            n = len(m)
-            for i in range(max(0, n - p.lookback_bars), n):
-                if abs(z.iloc[i]) >= p.rs_z:
-                    j = a.df.index[a.df["ts"] == m["ts"].iloc[i]][0]
-                    out.append(
-                        a.event(
-                            self.name,
-                            "relative_strength",
-                            j,
-                            z.iloc[i],
-                            p.rs_z,
-                            move_direction=_sign(S.iloc[i]),
-                            bias=_sign(S.iloc[i]),
-                            evidence=(
-                                f"{sym} vs {bench}: {S.iloc[i]:+.2%} relative over {w} bars "
-                                f"(z {z.iloc[i]:+.1f})",
-                            ),
-                            caveats=(f"benchmark choice ({bench}) is a configuration assumption",),
-                        )
+            z = excess / (sigma * np.sqrt(n))
+            mask = d.notna() & (n >= p.mp(w)) & (baseline_n >= p.mp(p.robust_window)) & (z.abs() >= p.rs_z)
+            for i in _cross_starts(mask, p.lookback_bars):
+                out.append(
+                    _cross_event(
+                        a,
+                        b,
+                        m,
+                        i,
+                        self.name,
+                        "relative_strength",
+                        z.iloc[i],
+                        p.rs_z,
+                        p.robust_window + w,
+                        bias=_sign(excess.iloc[i]),
+                        move_direction=_sign(excess.iloc[i]),
+                        evidence=(
+                            f"{sym} vs {bench}: {total.iloc[i]:+.2%} relative, "
+                            f"{excess.iloc[i]:+.2%} above prior median drift (z {z.iloc[i]:+.1f})",
+                            f"aligned coverage: {baseline_n.iloc[i]:g}/{p.robust_window} prior, "
+                            f"{n.iloc[i]:g}/{w} recent",
+                        ),
+                        caveats=(
+                            f"benchmark choice ({bench}) is a configuration assumption",
+                            "multiple_testing: not controlled",
+                        ),
                     )
+                )
         return out

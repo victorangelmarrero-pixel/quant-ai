@@ -215,7 +215,7 @@ def test_relative_strength_anomaly_signed():
     n = 300
     rb = rng.normal(0, 0.002, n)
     ra = rb + rng.normal(0, 0.0005, n)
-    ra[-20:] += 0.003  # outperformance
+    ra[-8:] += 0.003  # onset falls inside the default event retention window
     a, b = make_ctx(frame_from_returns(ra), "A"), make_ctx(frame_from_returns(rb), "B")
     ev = RelativeStrengthAnomaly({"A": "B"}).detect({"A": a, "B": b})
     assert ev and ev[0].bias == 1 and ev[0].value >= 3
@@ -403,3 +403,143 @@ def test_volume_on_early_close_session_is_flagged_as_structural():
     dets, cross = default_detectors([], {})
     ev = [e for e in run_detectors({"SPY": ctx}, dets, cross) if e.detector == "unusual_volume"]
     assert ev and ev[0].rejected_reason.startswith("invalid_baseline")
+
+
+@pytest.mark.parametrize("kind", ["correlation", "relative_strength"])
+@pytest.mark.parametrize("split_leg", ["A", "B"])
+def test_cross_series_split_day_is_rejected(kind, split_leg):
+    rng = np.random.default_rng(4)
+    rb = rng.normal(0, 0.002, 300)
+    ra = rb + rng.normal(0, 0.0003, 300)
+    if kind == "correlation":
+        ra[-20:] = -rb[-20:]
+        detector = CorrelationBreakdown([("A", "B")])
+    else:
+        ra[-20:] += 0.003
+        detector = RelativeStrengthAnomaly({"A": "B"})
+    actions = {T0.date().replace(day=2): (None, 2.0)}
+    contexts = {
+        sym: make_ctx(
+            frame_from_returns(r, start=T0 + timedelta(hours=3)),
+            sym,
+            actions=actions if sym == split_leg else {},
+            lookback_bars=30,
+        )
+        for sym, r in (("A", ra), ("B", rb))
+    }
+    events = run_detectors(contexts, [], [detector])
+    assert events
+    assert all("corporate_action:split" in (e.rejected_reason or "") for e in events)
+
+
+@pytest.mark.parametrize("detector", [AbnormalMove(), PotentialOverreaction()], ids=lambda d: d.name)
+def test_adjacent_episode_boundaries_replay_first_trigger(detector):
+    df = base(n=220)
+    p = df["close"].iloc[-4]
+    if isinstance(detector, AbnormalMove):
+        closes = [p * 0.97, p * 0.91, p * 0.91]
+    else:
+        closes = [p * 1.05, p * 1.029, p * 1.01]
+    for i, c in enumerate(closes, len(df) - 3):
+        set_bar(df, i, close=c)
+    full = detector.detect(make_ctx(df))
+    for end in range(len(df) - 2, len(df) + 1):
+        prefix = df.iloc[:end]
+        cutoff = prefix["ts"].iloc[-1]
+        replayed = detector.detect(make_ctx(prefix))
+        assert replayed == [e for e in full if e.bar_ts <= cutoff]
+    assert len(full) == 1
+
+
+def test_regime_confirmation_resets_when_dead_band_interrupts():
+    ctx = make_ctx(base(n=6), regime_confirm=2)
+    ctx._cache["adx"] = pd.DataFrame(
+        {"adx": [15.0, 15.0, 30.0, 22.0, 30.0, 30.0], "plus_di": 20.0, "minus_di": 10.0}
+    )
+    assert RegimeTransition().regimes(ctx).tolist() == [None, "RANGE", "RANGE", "RANGE", "RANGE", "TREND_UP"]
+
+
+def test_overreaction_cannot_cross_a_missing_bar():
+    df = base(seed=20, n=220)
+    p = df["close"].iloc[-3]
+    set_bar(df, len(df) - 2, close=p * 1.05)
+    set_bar(df, len(df) - 1, close=p * 1.025)
+    detector = PotentialOverreaction()
+    assert detector.detect(make_ctx(df))[-1].bar_ts == df["ts"].iloc[-1]
+    df.loc[len(df) - 1, "ts"] += timedelta(hours=1)
+    assert detector.detect(make_ctx(df)) == []
+
+
+def test_fisher_uses_actual_paired_samples_and_refuses_low_coverage():
+    rng = np.random.default_rng(321)
+    ra = rng.normal(0, 0.002, 180)
+    rb = ra.copy()
+    rb[-10:] *= -1
+    p = {"lookback_bars": 12, "corr_long": 30, "corr_short": 10}
+    a = frame_from_returns(ra).drop(index=153)
+    b = frame_from_returns(rb).drop(index=169)
+    detector = CorrelationBreakdown([("A", "B")])
+
+    def run(**kw):
+        return detector.detect({"A": make_ctx(a, "A", **p, **kw), "B": make_ctx(b, "B", **p, **kw)})
+
+    events = run()
+    assert events and not run(min_data_frac=1.0)
+    for event in events:
+        i = int((event.bar_ts - T0).total_seconds() // 300)
+        keep = np.ones(len(ra), dtype=bool)
+        keep[[153, 154, 169, 170]] = False
+        long = np.arange(i - 39, i - 9)
+        short = np.arange(i - 9, i + 1)
+        long, short = long[keep[long]], short[keep[short]]
+        rl = np.corrcoef(ra[long], rb[long])[0, 1]
+        rs = np.corrcoef(ra[short], rb[short])[0, 1]
+        fisher = lambda r: np.arctanh(np.clip(r, -0.999, 0.999))  # noqa: E731
+        expected = (fisher(rl) - fisher(rs)) / np.sqrt(1 / (len(long) - 3) + 1 / (len(short) - 3))
+        assert event.value == pytest.approx(expected)
+        assert f"{len(long)}/30 prior, {len(short)}/10 recent" in event.evidence[1]
+        assert "multiple_testing: not controlled" in event.caveats
+
+
+def test_relative_strength_centers_on_prior_drift_and_requires_coverage():
+    rng = np.random.default_rng(711)
+    rb = rng.normal(0, 0.001, 240)
+    ra = rb + 0.003 + np.tile([-0.0002, 0.0002], 120)
+    detector = RelativeStrengthAnomaly({"A": "B"})
+    b = frame_from_returns(rb)
+
+    def run(a, reference=b):
+        return detector.detect({"A": make_ctx(a, "A"), "B": make_ctx(reference, "B")})
+
+    assert run(frame_from_returns(ra)) == []
+    ra[-8:] += 0.003
+    a = frame_from_returns(ra)
+    assert run(a)[0].bias == 1
+    assert run(a, b.drop(index=range(180, 240, 3))) == []
+
+
+@pytest.mark.parametrize("name", ["correlation", "relative_strength"])
+def test_cross_series_episodes_replay_at_each_recent_boundary(name):
+    rng = np.random.default_rng(436)
+    rb = rng.normal(0, 0.001, 260)
+    ra = rb + rng.normal(0, 0.0003, 260)
+    if name == "correlation":
+        ra[-12:] = -rb[-12:]
+        detector = CorrelationBreakdown([("A", "B")])
+    else:
+        ra[-12:] += 0.004
+        detector = RelativeStrengthAnomaly({"A": "B"})
+    a, b = frame_from_returns(ra), frame_from_returns(rb)
+
+    def detect(n):
+        return detector.detect(
+            {
+                "A": make_ctx(a.iloc[:n], "A", lookback_bars=30),
+                "B": make_ctx(b.iloc[:n], "B", lookback_bars=30),
+            }
+        )
+
+    whole = detect(len(a))
+    assert whole
+    for n in range(len(a) - 10, len(a) + 1):
+        assert detect(n) == [event for event in whole if event.bar_ts <= a["ts"].iloc[n - 1]]

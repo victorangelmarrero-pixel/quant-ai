@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from quant_ai.modes import TradingMode
 
@@ -68,10 +68,15 @@ class Settings(BaseModel):
     risk: RiskDefaults = RiskDefaults()
     data: DataConfig = DataConfig()
 
+    @model_validator(mode="after")
+    def _execution_unavailable(self):
+        if self.mode is TradingMode.ASSISTED_LIVE or self.risk.execution_enabled:
+            raise ValueError("live mode and execution are unavailable in this codebase")
+        return self
+
 
 def load_settings(env: dict[str, str] | None = None) -> Settings:
-    """Build settings from environment variables. Live-capable modes are refused here;
-    they must go through quant_ai.modes.transition with explicit confirmation."""
+    """Build settings from environment variables for the supported non-executing modes."""
     env = os.environ if env is None else env
     mode = TradingMode(env.get("QUANT_AI_MODE", "research"))
     if mode == TradingMode.ASSISTED_LIVE:

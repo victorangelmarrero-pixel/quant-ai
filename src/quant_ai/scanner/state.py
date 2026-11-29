@@ -3,8 +3,11 @@ processing) and alert registry (duplicate prevention + expiry bookkeeping)."""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
+from quant_ai.anomaly.base import AnomalyEvent
+from quant_ai.data.calendar import age_in_bars, latest_complete_bar_start
+from quant_ai.data.models import AssetClass
 from quant_ai.data.store import MarketStore
 
 NEW, ONGOING, SUPPRESSED = "NEW", "ONGOING", "SUPPRESSED"
@@ -21,12 +24,15 @@ class ScanState:
             con.execute(
                 "CREATE TABLE IF NOT EXISTS scan_alerts (signal_key VARCHAR PRIMARY KEY, "
                 "first_seen TIMESTAMPTZ, event_ts TIMESTAMPTZ, last_seen TIMESTAMPTZ, "
-                "times_seen BIGINT)"
+                "times_seen BIGINT, bar_ts TIMESTAMPTZ, source_bar_ts TIMESTAMPTZ)"
             )
+
+            con.execute("ALTER TABLE scan_alerts ADD COLUMN IF NOT EXISTS bar_ts TIMESTAMPTZ")
+            con.execute("ALTER TABLE scan_alerts ADD COLUMN IF NOT EXISTS source_bar_ts TIMESTAMPTZ")
 
     # ---- per-series cache ------------------------------------------------------------
     def get_cached(self, key: str, last_bar_ts: datetime, cfg_hash: str) -> str | None:
-        with self.store.connect() as con:
+        with self.store.connect(read_only=True) as con:
             row = con.execute(
                 "SELECT last_bar_ts, cfg_hash, payload FROM scan_cache WHERE series_key=?", [key]
             ).fetchone()
@@ -36,40 +42,45 @@ class ScanState:
 
     def put_cached(self, key: str, last_bar_ts: datetime, cfg_hash: str, payload: str) -> None:
         with self.store.connect() as con:
-            con.execute("DELETE FROM scan_cache WHERE series_key=?", [key])
-            con.execute("INSERT INTO scan_cache VALUES (?,?,?,?)", [key, last_bar_ts, cfg_hash, payload])
+            con.execute(
+                "INSERT OR REPLACE INTO scan_cache VALUES (?,?,?,?)", [key, last_bar_ts, cfg_hash, payload]
+            )
 
     # ---- alert registry --------------------------------------------------------------
     def register(
-        self, key: str, event_ts: datetime, now: datetime, cooldown: timedelta, write: bool = True
+        self, key: str, event: AnomalyEvent, asset: AssetClass, now: datetime, cooldown_bars: int
     ) -> str:
-        """NEW: first sighting, or beyond the cooldown. ONGOING: same event seen again.
-        SUPPRESSED: a repeat of the same key inside the cooldown (not re-alerted)."""
+        """Register an accepted event. Cooldown counts completed bars between event closes."""
         with self.store.connect() as con:
             row = con.execute(
-                "SELECT event_ts, first_seen, times_seen FROM scan_alerts WHERE signal_key=?", [key]
+                "SELECT event_ts, bar_ts, source_bar_ts FROM scan_alerts WHERE signal_key=?", [key]
             ).fetchone()
-            if row is None:
-                status = NEW
-                if write:
-                    con.execute("INSERT INTO scan_alerts VALUES (?,?,?,?,?)", [key, now, event_ts, now, 1])
-                return status
-            prev_ts, first_seen, seen = row
-            if event_ts == prev_ts:
-                status = ONGOING
-            elif event_ts > prev_ts and event_ts - prev_ts > cooldown:
-                status = NEW
+            if row is not None:
+                prev_known, prev_bar, prev_source = row
+                same_trigger = (
+                    (event.bar_ts, event.source_bar_ts) == (prev_bar, prev_source)
+                    if prev_bar is not None
+                    else event.known_at == prev_known
+                )
+                if same_trigger:
+                    con.execute(
+                        "UPDATE scan_alerts SET last_seen=?, times_seen=times_seen+1 WHERE signal_key=?",
+                        [now, key],
+                    )
+                    return ONGOING
+                prev_bar = prev_bar or latest_complete_bar_start(asset, event.timeframe, prev_known)
+                if prev_bar is None or event.bar_ts <= prev_bar:
+                    return SUPPRESSED
+                if age_in_bars(asset, event.timeframe, prev_bar, event.known_at) <= cooldown_bars:
+                    return SUPPRESSED
+                con.execute(
+                    "UPDATE scan_alerts SET event_ts=?, bar_ts=?, source_bar_ts=?, last_seen=?, "
+                    "times_seen=times_seen+1 WHERE signal_key=?",
+                    [event.known_at, event.bar_ts, event.source_bar_ts, now, key],
+                )
             else:
-                status = SUPPRESSED
-            if write:
-                if status == NEW:
-                    con.execute(
-                        "UPDATE scan_alerts SET event_ts=?, last_seen=?, times_seen=? WHERE signal_key=?",
-                        [event_ts, now, seen + 1, key],
-                    )
-                else:
-                    con.execute(
-                        "UPDATE scan_alerts SET last_seen=?, times_seen=? WHERE signal_key=?",
-                        [now, seen + 1, key],
-                    )
-            return status
+                con.execute(
+                    "INSERT INTO scan_alerts VALUES (?,?,?,?,?,?,?)",
+                    [key, now, event.known_at, now, 1, event.bar_ts, event.source_bar_ts],
+                )
+        return NEW

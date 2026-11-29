@@ -78,3 +78,13 @@ def test_crypto_expected_and_latest():
     assert cal.latest_complete_bar_start(AssetClass.CRYPTO, Timeframe.M5, utc(2026, 1, 1, 0, 12)) == utc(
         2026, 1, 1, 0, 5
     )
+
+
+def test_pre_2022_nyse_calendar_raises_without_crossing_boundary_for_2022():
+    import pytest
+
+    with pytest.raises(cal.UnsupportedCalendarDate, match="2022-01-01"):
+        cal.is_session(date(2021, 6, 18))
+    with pytest.raises(cal.UnsupportedCalendarDate, match="2022-01-01"):
+        cal.expected_bar_starts(AssetClass.ETF, Timeframe.D1, utc(2021, 12, 31, 15), utc(2022, 1, 3, 20))
+    assert cal.latest_complete_bar_start(AssetClass.ETF, Timeframe.D1, utc(2022, 1, 1, 18)) is None

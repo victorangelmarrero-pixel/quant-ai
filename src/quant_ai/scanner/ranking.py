@@ -9,7 +9,8 @@ Candidates are rejected, not ranked, when evidence is insufficient or contradict
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta
+from collections.abc import Callable
+from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
@@ -32,6 +33,7 @@ class Opportunity(BaseModel):
     components: dict[str, float]
     bar_ts: datetime
     known_at: datetime
+    evaluated_at: datetime
     age_bars: float
     status: str  # NEW | ONGOING
     evidence: tuple[str, ...]
@@ -80,7 +82,7 @@ def components(
         "trend_alignment": trend_c,
         "momentum": aligned(feats.get("mom")),
         "volume": 0.0 if (rv is None or rv != rv) else _clip(rv / 3.0),
-        "volatility": 1.0 if (vr is None or vr != vr) else 1.0 - _clip((vr - 1.5) / 3.0),
+        "volatility": 0.5 if (vr is None or vr != vr) else 1.0 - _clip((vr - 1.5) / 3.0),
         "data_quality": _clip(quality),
         "freshness": _clip(1.0 - age_bars / cfg.expiry_bars),
         "costs": cost_c,
@@ -102,38 +104,44 @@ def build_opportunity(
     asof: datetime,
     status: str,
     cfg: ScannerConfig,
-    age_fn=None,
+    age_fn: Callable[[AnomalyEvent], int],
 ) -> Opportunity:
     """`events`: all events for one (symbol, timeframe) group, rejected ones included."""
     good = [e for e in events if e.rejected_reason is None]
     tf = events[0].timeframe
     if not good:
         e = max(events, key=lambda x: x.strength)
-        age = float(age_fn(e)) if age_fn else 0.0
-        return _rejected(e, [e.rejected_reason or "no valid evidence"], age, status, signals)
+        age = float(age_fn(e))
+        return _rejected(e, [e.rejected_reason or "no valid evidence"], age, status, signals, asof)
     primary = max(good, key=lambda e: e.strength)
     b = primary.bias
-    age = (
-        float(age_fn(primary))
-        if age_fn
-        else max(0.0, (asof - primary.known_at) / timedelta(seconds=tf.seconds))
-    )
+    age = float(age_fn(primary))
     ev, conf = list(primary.evidence), list(primary.conflicts)
+    opposing = set()
     for o in good:
         if o is not primary:
             tag = f"also {o.detector}: " + (o.evidence[0] if o.evidence else "")
             if b and o.bias == -b:
-                conf.append(tag + " (opposite bias)")
+                if o.detector not in opposing:
+                    conf.append(tag + " (opposite bias)")
+                    opposing.add(o.detector)
             else:
                 ev.append(tag)
     view = {s.strategy: s.classification.value for s in signals}
     for s in signals:
         if s.bias != 0 and b != 0:
             (ev if s.bias == b else conf).append(f"{s.strategy}: {s.classification.value}")
-        conf += [f"{s.strategy}: {c}" for c in s.conflicts if b != 0 and s.bias == b]
+        if b and s.bias == b:
+            conf.extend(
+                "higher-timeframe trend opposes the hypothesis"
+                if c == "higher-timeframe trend opposes this direction"
+                else f"{s.strategy}: {c}"
+                for c in s.conflicts
+            )
     if b and feats.get("htf_trend") not in (None,) and feats.get("htf_trend") == feats.get("htf_trend"):
         if int(feats["htf_trend"]) == -b:
             conf.append("higher-timeframe trend opposes the hypothesis")
+    conf = list(dict.fromkeys(conf))
     comp = components(primary, feats, age, quality, len(conf), asset_class, cfg)
     score = weighted_score(comp, cfg)
     reasons = []
@@ -152,6 +160,7 @@ def build_opportunity(
         components={k: round(v, 3) for k, v in comp.items()},
         bar_ts=primary.bar_ts,
         known_at=primary.known_at,
+        evaluated_at=asof,
         age_bars=round(age, 2),
         status=status,
         evidence=tuple(ev),
@@ -164,7 +173,7 @@ def build_opportunity(
     )
 
 
-def _rejected(e: AnomalyEvent, reasons, age, status, signals) -> Opportunity:
+def _rejected(e: AnomalyEvent, reasons, age, status, signals, asof) -> Opportunity:
     return Opportunity(
         symbol=e.symbol,
         timeframe=e.timeframe,
@@ -174,6 +183,7 @@ def _rejected(e: AnomalyEvent, reasons, age, status, signals) -> Opportunity:
         components={},
         bar_ts=e.bar_ts,
         known_at=e.known_at,
+        evaluated_at=asof,
         age_bars=round(age, 2),
         status=status,
         evidence=e.evidence,

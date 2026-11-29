@@ -3,8 +3,8 @@
 Pipeline per (symbol, timeframe): load cached bars -> keep completed bars -> validate ->
 quality gate -> strategies + per-series detectors (skipped when the series and the
 configuration are unchanged since the last scan: results come from the cache) ->
-cross-series detectors (always recomputed) -> expire old events -> duplicate/cooldown
-registry -> explainable ranking.
+cross-series detectors (always recomputed) -> expire old events -> explainable ranking ->
+duplicate/cooldown registry for accepted opportunities.
 
 A future continuous monitor only needs to call `run_scan` on a timer (see
 ScannerConfig.interval_seconds); nothing in here depends on a language model.
@@ -12,10 +12,11 @@ ScannerConfig.interval_seconds); nothing in here depends on a language model.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
@@ -23,14 +24,14 @@ from pydantic import BaseModel, ConfigDict
 from quant_ai import indicators as ind
 from quant_ai.anomaly import UNAVAILABLE_DETECTORS, AnomalyEvent, QualityGate, SeriesContext
 from quant_ai.anomaly.base import assess_quality
-from quant_ai.anomaly.engine import AVAILABLE_DATA, default_detectors, justify
-from quant_ai.data.calendar import age_in_bars, completed_bars
+from quant_ai.anomaly.engine import AVAILABLE_DATA, cross_events, default_detectors, justify
+from quant_ai.data.calendar import UnsupportedCalendarDate, age_in_bars, bar_end, completed_bars
 from quant_ai.data.models import BAR_COLUMNS, AssetClass, Timeframe, WatchlistItem
 from quant_ai.data.store import MarketStore
-from quant_ai.data.validation import validate_ohlcv
+from quant_ai.data.validation import ValidationReport, grid_mask, row_integrity_mask, validate_ohlcv
 from quant_ai.scanner.config import ScannerConfig
 from quant_ai.scanner.ranking import Opportunity, build_opportunity
-from quant_ai.scanner.state import SUPPRESSED, ScanState
+from quant_ai.scanner.state import NEW, SUPPRESSED, ScanState
 from quant_ai.strategies import (
     Classification,
     MeanReversion,
@@ -70,20 +71,27 @@ class ScanResult:
 
 
 def _num(x) -> float | None:
-    return None if x is None or (isinstance(x, float) and math.isnan(x)) else float(x)
+    return float(x) if x is not None and math.isfinite(x) else None
 
 
 def _actions(store: MarketStore, item: WatchlistItem, venue: str, now: datetime) -> dict:
     if not item.asset_class.is_us_session:
         return {}
-    d = store.read(venue, item.symbol, Timeframe.D1, now=now)
+    d = store.read(venue, item.symbol, Timeframe.D1, now=now, asset_class=item.asset_class)
     if d.empty:
         return {}
+    d = d[d["ts"] < now]
+    d = d[row_integrity_mask(d) & grid_mask(d["ts"], item.asset_class, Timeframe.D1)]
+    d = completed_bars(d, item.asset_class, Timeframe.D1, now)
     dates = d["ts"].dt.tz_convert("America/New_York").dt.date
     out = {}
     for dt, div, spl in zip(dates, d["dividend"], d["split_ratio"], strict=True):
-        if pd.notna(div) or pd.notna(spl):
-            out[dt] = (_num(div), _num(spl))
+        dividend, split = _num(div), _num(spl)
+        if (dividend and dividend > 0) or (split and split > 0):
+            out[dt] = (
+                dividend if dividend and dividend > 0 else None,
+                split if split and split > 0 else None,
+            )
     return out
 
 
@@ -91,11 +99,21 @@ def load_context(
     store: MarketStore, item: WatchlistItem, tf: Timeframe, now: datetime, cfg: ScannerConfig
 ) -> SeriesContext | None:
     venue = item.provider
-    df = store.read(venue, item.symbol, tf, now=now)
+    df = store.read(venue, item.symbol, tf, now=now, asset_class=item.asset_class)
     if df.empty:
         return None
-    df = completed_bars(df.tail(cfg.window_bars[tf.value]), item.asset_class, tf, now)
-    report = validate_ohlcv(df, item.asset_class, tf, now)
+    try:
+        if df["ts"].notna().all():
+            df = completed_bars(df[df["ts"] < now], item.asset_class, tf, now)
+            if df.empty:
+                return None
+            df = df.tail(cfg.window_bars[tf.value])
+        report = validate_ohlcv(df, item.asset_class, tf, now)
+        actions = _actions(store, item, venue, now) if report.ok and not report.stale else {}
+    except UnsupportedCalendarDate as exc:
+        report = ValidationReport(rows=len(df))
+        report.add("unsupported_calendar", "error", 1, str(exc))
+        actions = {}
     gate = assess_quality(report, cfg.min_rows)
     return SeriesContext(
         symbol=item.symbol,
@@ -104,7 +122,7 @@ def load_context(
         df=df[BAR_COLUMNS],
         gate=gate,
         params=cfg.detectors,
-        actions=_actions(store, item, venue, now),
+        actions=actions,
     )
 
 
@@ -130,8 +148,11 @@ def _features(ctx: SeriesContext, htf: SeriesContext | None) -> dict[str, float 
     }
 
 
-def _compute_series(ctx: SeriesContext, htf: SeriesContext | None, cfg: ScannerConfig) -> SeriesResult:
-    last = ctx.df["ts"].iloc[-1].to_pydatetime() if len(ctx.df) else None
+def _compute_series(
+    ctx: SeriesContext, htf: SeriesContext | None, cfg: ScannerConfig, now: datetime
+) -> SeriesResult:
+    last = ctx.df["ts"].max()
+    last = last.to_pydatetime() if pd.notna(last) else None
     base = dict(
         symbol=ctx.symbol,
         timeframe=ctx.timeframe,
@@ -142,7 +163,9 @@ def _compute_series(ctx: SeriesContext, htf: SeriesContext | None, cfg: ScannerC
     )
     strategies = [TrendFollowing(cfg.trend), MeanReversion(cfg.mean_reversion), Momentum(cfg.momentum)]
     if not ctx.gate.ok:
-        known = ctx.known_at(len(ctx.df) - 1) if len(ctx.df) else datetime.now(UTC)
+        known = now
+        if last is not None and "unsupported_calendar" not in ctx.gate.reasons:
+            known = bar_end(ctx.asset_class, ctx.timeframe, last)
         sigs = [
             Signal(
                 strategy=s.name,
@@ -165,6 +188,14 @@ def _compute_series(ctx: SeriesContext, htf: SeriesContext | None, cfg: ScannerC
     return SeriesResult(**base, features=feats, signals=sigs, events=events)
 
 
+def _context_fingerprint(ctx: SeriesContext | None) -> bytes:
+    if ctx is None:
+        return b"absent"
+    rows = pd.util.hash_pandas_object(ctx.df, index=False).to_numpy().tobytes()
+    metadata = (ctx.asset_class, ctx.timeframe, ctx.gate, sorted(ctx.actions.items()))
+    return hashlib.sha256(rows + repr(metadata).encode()).digest()
+
+
 def run_scan(
     store: MarketStore,
     watchlist: list[WatchlistItem],
@@ -178,7 +209,7 @@ def run_scan(
     cfg = cfg or ScannerConfig()
     now = now or datetime.now(UTC)
     tfs = timeframes or cfg.timeframes
-    state = ScanState(store)
+    state = ScanState(store) if write_state else None
     res = ScanResult(asof=now)
     ctxs: dict[tuple[str, Timeframe], SeriesContext] = {}
     items = {i.symbol: i for i in watchlist}
@@ -199,18 +230,19 @@ def run_scan(
         if tf not in tfs or (symbols and sym not in symbols):
             continue
         htf = ctxs.get((sym, HIGHER_TF[tf])) if tf in HIGHER_TF else None
-        htf_stamp = htf.df["ts"].iloc[-1].isoformat() if htf is not None and len(htf.df) else "-"
         key = f"{items[sym].provider}|{sym}|{tf.value}"
-        h = f"{cfg.fingerprint()}|{htf_stamp}"
-        last = ctx.df["ts"].iloc[-1].to_pydatetime() if len(ctx.df) else None
-        payload = None if (force or last is None) else state.get_cached(key, last, h)
+        h = hashlib.sha256(
+            cfg.fingerprint().encode() + _context_fingerprint(ctx) + _context_fingerprint(htf)
+        ).hexdigest()
+        last = ctx.df["ts"].iloc[-1].to_pydatetime() if ctx.gate.ok else None
+        payload = None if (state is None or force or last is None) else state.get_cached(key, last, h)
         if payload is not None:
             results[(sym, tf)] = SeriesResult.model_validate_json(payload)
             res.cached += 1
         else:
-            results[(sym, tf)] = _compute_series(ctx, htf, cfg)
+            results[(sym, tf)] = _compute_series(ctx, htf, cfg, now)
             res.computed += 1
-            if write_state and last is not None:
+            if state is not None and last is not None:
                 state.put_cached(key, last, h, results[(sym, tf)].model_dump_json())
     res.series = list(results.values())
 
@@ -219,11 +251,9 @@ def run_scan(
     _, cross = default_detectors(cfg.pairs, cfg.benchmarks)
     for tf in tfs:
         universe = {s: c for (s, t), c in ctxs.items() if t == tf and c.gate.ok}
-        if symbols:
-            universe = {s: c for s, c in universe.items()}  # pairs may need non-selected legs
-        for d in cross:
-            evs = d.detect(universe)
-            events += [e for e in evs if not symbols or e.symbol.split("~")[0] in symbols]
+        events += [
+            e for e in cross_events(universe, cross) if not symbols or e.symbol.split("~")[0] in symbols
+        ]
 
     # ---- expiry, dedupe, ranking ------------------------------------------------------
     live: list[AnomalyEvent] = []
@@ -246,37 +276,26 @@ def run_scan(
         r = results.get((lead, tf))
         if r is None:
             continue
-        good = [e for e in evs if e.rejected_reason is None]
-        status = "-"
-        if good:
-            primary = max(good, key=lambda e: e.strength)
+        quality = r.gate.quality
+        if "~" in sym:
+            other = ctxs.get((sym.split("~")[1], tf))
+            quality = min(quality, other.gate.quality) if other else 0.0
+        opp = build_opportunity(evs, r.signals, r.features, quality, r.asset_class, now, "-", cfg, age_fn)
+        if opp.rejected:
+            res.rejected.append(opp)
+            continue
+
+        status = NEW
+        if state is not None:
+            primary = max((e for e in evs if e.rejected_reason is None), key=lambda e: e.strength)
             side = primary.bias or primary.move_direction
             status = state.register(
-                f"{primary.detector}|{sym}|{tf.value}|{side}",
-                primary.known_at,
-                now,
-                timedelta(seconds=tf.seconds * cfg.cooldown_bars),
-                write=write_state,
+                f"{primary.detector}|{sym}|{tf.value}|{side}", primary, r.asset_class, now, cfg.cooldown_bars
             )
             if status == SUPPRESSED:
                 res.suppressed += 1
                 continue
-        quality = r.gate.quality
-        if "~" in sym:
-            other = results.get((sym.split("~")[1], tf))
-            quality = min(quality, other.gate.quality) if other else 0.0
-        opp = build_opportunity(
-            evs,
-            r.signals,
-            r.features,
-            quality,
-            r.asset_class,
-            now,
-            status,
-            cfg,
-            age_fn,
-        )
-        (res.rejected if opp.rejected else res.opportunities).append(opp)
+        res.opportunities.append(opp.model_copy(update={"status": status}))
     res.opportunities.sort(key=lambda o: o.score, reverse=True)
     res.unavailable = [
         (d.name, tuple(sorted(d.missing(AVAILABLE_DATA))), d.description) for d in UNAVAILABLE_DETECTORS

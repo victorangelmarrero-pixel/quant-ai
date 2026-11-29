@@ -29,3 +29,9 @@ def test_settings_immutable_and_strict():
         s.mode = TradingMode.PAPER  # type: ignore[misc]
     with pytest.raises(ValidationError):
         Settings(unknown=1)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("kwargs", [{"mode": "assisted_live"}, {"risk": {"execution_enabled": True}}])
+def test_direct_settings_cannot_enable_live_or_execution(kwargs):
+    with pytest.raises(ValidationError, match="execution are unavailable"):
+        Settings(**kwargs)

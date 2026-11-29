@@ -34,6 +34,7 @@ class MomentumParams(BaseModel):
 
 class Momentum(Strategy):
     name = "momentum"
+    entry_indicators = ("mom_z", "macd")
     suitable_regimes = "persistent directional moves"
     known_limitations = "momentum crashes at reversals; threshold and stop multiples untuned"
     exit_text = "MACD line changes sign"

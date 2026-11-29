@@ -20,7 +20,7 @@ Src layout, one package `src/quant_ai`, added only when a phase needs it.
 ## Principles
 - Deterministic core; zero AI tokens by default (ECO mode).
 - Risk engine is independent of any model and fails closed.
-- No mode transitions into live-capable operation without explicit confirmation; no autonomous live trading exists.
+- Settings reject assisted-live mode and execution. Phase 7 must enforce separate, verified human approval for each order at the broker boundary.
 - Data is never fabricated; live/delayed/historical/simulated are labelled.
 - No Docker, Redis, or servers in v1. Embedded DuckDB + Parquet files.
 
@@ -28,8 +28,8 @@ Src layout, one package `src/quant_ai`, added only when a phase needs it.
 - D1: Python 3.12 venv; pandas 3 / numpy 2 / pydantic 2.
 - D2: Foundation installs only numpy, pandas, pydantic, pytest, ruff. DuckDB, pyarrow, Streamlit, Plotly, SciPy, scikit-learn, CCXT arrive with the phase that needs them.
 - D4: Bars stored raw (split-adjusted, not dividend-adjusted) + dividend/split columns; adjusted series derived locally. Yahoo Adj Close not stored.
-- D5: Provider failures never modify the cache; gaps/shortfalls are reported, never filled.
-- D6: Equity timestamps are session-aware; unknown ad-hoc market closures surface as `unexpected_bars`.
+- D5: Provider failures and unverified restatements leave the Parquet snapshot intact. Validation reports gaps and shortfalls without filling them.
+- D6: NYSE session rules apply from 2022-01-01. Validation reports off-grid bars as errors and gaps as warnings.
 - D3: TA-Lib deferred: needs a C library; decide in Phase 3 (pure pandas/numpy indicators are likely sufficient and easier to audit).
 
 ## Permanent requirement: Market Inefficiency & Anomaly Detection Engine
@@ -45,9 +45,11 @@ Module `anomaly/` (detectors in Phase 3, validation in Phase 4, ranking/alerts i
 
 ## Phase 3 design notes
 - **Causality:** every indicator/feature at bar t uses bars <= t; signals exist only from the bar's close. Tests assert truncation invariance and future-rewrite invariance for indicators, strategies, derived series and detector events.
-- **Scanner flow:** load cache -> completed bars only -> validate -> quality gate -> strategies + per-series detectors (result cached in DuckDB `scan_cache`, keyed by last bar + config fingerprint + higher-timeframe stamp) -> cross-series detectors (always recomputed) -> expiry (in completed-bar "market time") -> cooldown registry `scan_alerts` -> ranking. A future monitor loop only calls `run_scan` on a timer; no AI tokens.
+- **Scanner flow.** Load completed bars as of the requested cutoff, select the trailing window, and run the quality gate at that cutoff. Per-series results can be reused when the config, primary and higher-timeframe bars, quality gates, and corporate-action maps match. Cross-series detectors are recomputed on each scan. Ranking runs after expiry and before accepted opportunities enter the alert registry.
+- **Historical replay.** Use `run_scan(..., now=cutoff, write_state=False)` to bypass the persisted result cache and alert registry. The CLI's `--dry-run` opens the store read-only. Replays see the current stored revision of each bar and the daily actions whose bars closed by the cutoff.
+- **Opportunity timing.** The primary detector supplies `known_at`. `evaluated_at` records the scan cutoff used for ranking, including newer feature and strategy evidence.
 - **Incremental scope:** the data layer downloads incrementally; the scanner skips unchanged series but recomputes indicators over bounded tail windows (O(window)) rather than streaming state. Streaming recursions are a later optimisation.
 - **Config:** `ScannerConfig` (pydantic, optional `config/scanner.toml`). All thresholds/weights/cost assumptions are adjustable and unvalidated.
 - D7: Strategy `evaluate()` emits SHORT CANDIDATE only as research-only; no execution path exists.
 - D8: Momentum agreement uses the MACD line, not the histogram (histogram vanishes in steady trends).
-- D9: Event age/expiry count completed bars (calendar-aware), not wall-clock time.
+- D9: Event age, expiry, and alert cooldown count completed market bars. A trigger stays eligible through age 12 with the default detector and scanner settings.

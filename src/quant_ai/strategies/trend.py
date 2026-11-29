@@ -30,6 +30,7 @@ class TrendParams(BaseModel):
 
 class TrendFollowing(Strategy):
     name = "trend_following"
+    entry_indicators = ("ema_fast", "ema_slow", "adx", "plus_di", "minus_di")
     suitable_regimes = "trending markets (ADX >= threshold)"
     known_limitations = "whipsaws in ranges; lagging entries; stop/target multiples untuned"
     exit_text = "close crosses back through the fast EMA"

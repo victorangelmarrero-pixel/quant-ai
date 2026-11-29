@@ -24,14 +24,14 @@ from quant_ai.data.validation import ValidationReport
 
 HEURISTIC_NOTE = (
     "Statistical observation under stated thresholds; not a prediction, probability, "
-    "or expected return. Multiple-testing control and out-of-sample validation come in Phase 4."
+    "or expected return. multiple_testing: not controlled."
 )
 
 
 class DetectorParams(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    lookback_bars: int = Field(3, ge=1)  # evaluate the most recent N completed bars
+    lookback_bars: int = Field(12, ge=1)  # retain triggers up to N bars old (inclusive)
     min_data_frac: float = Field(0.8, gt=0, le=1)  # tolerated NaN share inside rolling windows
     robust_window: int = Field(100, ge=20)
     move_z: float = Field(4.0, gt=0)
@@ -73,6 +73,8 @@ class AnomalyEvent(BaseModel):
     timeframe: Timeframe
     bar_ts: datetime
     known_at: datetime
+    comparison_symbol: str | None = None
+    source_bar_ts: datetime | None = None  # first bar of the move or comparison window
     value: float
     threshold: float
     move_direction: int = 0  # observed direction of the move (+1/-1/0)
@@ -147,7 +149,11 @@ class SeriesContext:
 
     def __post_init__(self) -> None:
         self.df = self.df.reset_index(drop=True)
-        self.bars = bar_context(self.df, self.asset_class, self.timeframe)
+        self.bars = (
+            bar_context(self.df, self.asset_class, self.timeframe)
+            if self.gate.ok
+            else pd.DataFrame(index=self.df.index)
+        )
 
     # ---- helpers -------------------------------------------------------------------
     @property
@@ -208,25 +214,10 @@ class SeriesContext:
     def known_at(self, i: int) -> datetime:
         return bar_end(self.asset_class, self.timeframe, self.df["ts"].iloc[i].to_pydatetime())
 
-    def tail_indices(self, mask: pd.Series, strength: pd.Series | None = None) -> list[int]:
-        """Triggered rows among the last `lookback_bars`; each consecutive run collapses to
-        its strongest bar (latest on ties) so one episode yields one event."""
-        n, lb = len(self.df), self.params.lookback_bars
-        idx = [i for i in range(max(0, n - lb), n) if bool(mask.iloc[i])]
-        runs: list[list[int]] = []
-        for i in idx:
-            if runs and i == runs[-1][-1] + 1:
-                runs[-1].append(i)
-            else:
-                runs.append([i])
-        out = []
-        for run in runs:
-            if strength is None:
-                out.append(run[-1])
-            else:
-                s = [float(abs(strength.iloc[i])) for i in run]
-                out.append(run[max(range(len(run)), key=lambda k: (s[k], k))])
-        return out
+    def tail_indices(self, mask: pd.Series) -> list[int]:
+        """Only the first trigger of each consecutive episode, retaining its original bar."""
+        starts = mask & (~mask.shift(fill_value=False) | ~self.bars["contiguous"])
+        return starts.iloc[-(self.params.lookback_bars + 1) :].loc[lambda s: s].index.tolist()
 
     def event(self, detector: str, kind: str, i: int, value: float, threshold: float, **kw):
         return AnomalyEvent(

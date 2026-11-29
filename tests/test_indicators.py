@@ -40,13 +40,13 @@ def test_rsi_wilder_reference():
     x = synth(120, seed=3).close
     d = x.diff()
     g, lo = d.clip(lower=0), (-d).clip(lower=0)
-    ag, al = [g.iloc[1]], [lo.iloc[1]]
-    for i in range(2, len(x)):
+    ag, al = [g.iloc[1:15].mean()], [lo.iloc[1:15].mean()]
+    for i in range(15, len(x)):
         ag.append(ag[-1] * 13 / 14 + g.iloc[i] / 14)
         al.append(al[-1] * 13 / 14 + lo.iloc[i] / 14)
-    ref = 100 - 100 / (1 + np.array(ag) / np.array(al))  # aligned to index 1..
+    ref = 100 - 100 / (1 + np.array(ag) / np.array(al))  # aligned to index 14..
     got = ind.rsi(x, 14)
-    np.testing.assert_allclose(got.iloc[20:], ref[19:], rtol=1e-9)
+    np.testing.assert_allclose(got.iloc[14:], ref, rtol=1e-9)
 
 
 def test_macd_identities():
@@ -86,6 +86,7 @@ def test_adx_trend_vs_flat_and_bounds():
     f = pd.Series(np.full(60, 3.0))
     flat = ind.adx(f, f, f, 14)
     assert not np.isinf(flat.to_numpy(dtype=float)).any()
+    assert (flat.iloc[-1] == 0).all()
 
 
 def test_session_vwap_resets_each_day():
@@ -207,3 +208,32 @@ def test_indicator_has_no_lookahead(name):
     pd.testing.assert_series_equal(
         fn(full).iloc[:150], fn(mutated).iloc[:150], check_names=False, rtol=1e-9, atol=1e-12
     )
+
+
+def test_wilder_hand_computed_rsi_atr_adx():
+    rs = ind.rsi(S(100, 105, 103, 106, 104), 3)
+    assert rs.iloc[:3].isna().all()
+    assert rs.iloc[3:].tolist() == pytest.approx([80, 800 / 13])
+
+    c = S(10, 12, 11, 14, 13)
+    assert np.isnan(ind.atr(c, c, c, 2).iloc[0])
+    assert ind.atr(c, c, c, 2).iloc[1:].tolist() == pytest.approx([1.0, 1.0, 2.0, 1.5])
+    a = ind.adx(c, c, c, 2)
+    assert a["plus_di"].iloc[2:].tolist() == pytest.approx([200 / 3, 800 / 9, 800 / 13])
+    assert a["minus_di"].iloc[2:].tolist() == pytest.approx([100 / 3, 100 / 9, 500 / 13])
+    assert a["adx"].iloc[:3].isna().all()
+    assert a["adx"].iloc[3:].tolist() == pytest.approx([500 / 9, 4600 / 117])
+
+
+def test_wilder_restarts_after_missing_input():
+    got = ind.wilder(S(1, 3, float("nan"), 2, 4, 8), 2)
+    assert got.iloc[[0, 2, 3]].isna().all()
+    assert got.iloc[[1, 4, 5]].tolist() == [2, 3, 5.5]
+
+
+@pytest.mark.parametrize("sessions", [5, 10])
+def test_early_close_spike_excluded_from_monday_volume_baseline(sessions):
+    ts = pd.to_datetime([f"2026-11-{day} 17:55Z" for day in (19, 20, 23, 24, 25, 27, 30)])
+    bars = pd.DataFrame({"ts": ts, "volume": [90, 100, 105, 115, 120, 2000, 320]})
+    f = lambda df: ind.relative_volume_tod(df, "America/New_York", sessions).iloc[-1]  # noqa: E731
+    assert f(bars) == f(bars.drop(index=5)) == pytest.approx(320 / 105)

@@ -24,3 +24,8 @@ def test_live_with_exact_token():
 def test_unknown_mode_rejected():
     with pytest.raises(ModeTransitionError):
         transition(TradingMode.RESEARCH, "autonomous")  # type: ignore[arg-type]
+
+
+def test_raw_current_mode_cannot_bypass_validation():
+    with pytest.raises(ModeTransitionError, match="unknown current mode"):
+        transition("assisted_live", TradingMode.ASSISTED_LIVE)  # type: ignore[arg-type]

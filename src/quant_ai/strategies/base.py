@@ -12,6 +12,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime
 from enum import StrEnum
+from math import isfinite
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
@@ -60,6 +61,7 @@ class Signal(BaseModel):
 class Strategy(ABC):
     name: str
     required_data: tuple[str, ...] = ("ohlcv",)
+    entry_indicators: tuple[str, ...] = ()
     suitable_regimes: str = ""
     known_limitations: str = ""
 
@@ -107,13 +109,23 @@ class Strategy(ABC):
         feats = self.compute(df)
         row = feats.iloc[-1]
         bar_ts = df["ts"].iloc[-1].to_pydatetime()
-        if bool(row[["close", "atr"]].isna().any()) or bool(row.get("insufficient", False)):
+        required = ("close", "atr", *self.entry_indicators)
+        missing = [
+            name for name in required if name not in row or pd.isna(row[name]) or not isfinite(row[name])
+        ]
+        if missing or row["close"] <= 0 or bool(row.get("insufficient", False)):
             return Signal(
                 **base,
                 bar_ts=bar_ts,
                 known_at=known_at,
                 classification=Classification.INSUFFICIENT_DATA,
-                evidence=("indicators not yet defined on the latest bar",),
+                evidence=(
+                    (
+                        "undefined entry indicators: " + ", ".join(missing)
+                        if missing
+                        else "invalid or insufficient inputs on the latest bar"
+                    ),
+                ),
             )
         side = 1 if row["long_entry"] else -1 if row["short_entry"] else 0
         cls = (
@@ -134,8 +146,15 @@ class Strategy(ABC):
             c = float(row["close"])
             stop = c - side * float(row["stop_dist"])
             tp = c + side * float(row["tp_dist"])
-            if stop <= 0:
-                stop = None
+            low, high = (stop, tp) if side == 1 else (tp, stop)
+            if not (isfinite(low) and isfinite(high) and 0 < low < c < high):
+                return Signal(
+                    **base,
+                    bar_ts=bar_ts,
+                    known_at=known_at,
+                    classification=Classification.INSUFFICIENT_DATA,
+                    evidence=("stop and target must be finite, positive, and bracket the entry",),
+                )
         return Signal(
             **base,
             bar_ts=bar_ts,

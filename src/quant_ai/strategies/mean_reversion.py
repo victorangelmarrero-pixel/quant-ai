@@ -32,6 +32,7 @@ class MeanReversionParams(BaseModel):
 
 class MeanReversion(Strategy):
     name = "mean_reversion"
+    entry_indicators = ("rsi", "adx", "mid", "upper", "lower")
     suitable_regimes = "range-bound markets (ADX < threshold)"
     known_limitations = "loses in strong trends; stop widths and thresholds untuned"
     exit_text = "close back at or through the Bollinger midpoint"
@@ -54,6 +55,7 @@ class MeanReversion(Strategy):
         high_x = (c > bb["upper"]) & (r >= p.rsi_high)
         calm = a["adx"] < p.adx_max
         out = pd.DataFrame({"close": c.astype(float), "atr": at, "rsi": r, "adx": a["adx"], "mid": bb["mid"]})
+        out[["upper", "lower"]] = bb[["upper", "lower"]]
         out["long_entry"] = low_x & calm
         out["short_entry"] = high_x & calm
         out["avoid"] = (low_x | high_x) & ~calm & a["adx"].notna()

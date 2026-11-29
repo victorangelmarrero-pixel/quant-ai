@@ -36,22 +36,27 @@ def default_detectors(
     )
 
 
-def justify(ev: AnomalyEvent, ctx: SeriesContext) -> AnomalyEvent:
+def justify(ev: AnomalyEvent, ctx: SeriesContext, *, label: str = "") -> AnomalyEvent:
     """Attach artefact/justification findings. Never deletes: rejected events stay visible."""
     i = int(ctx.df.index[ctx.df["ts"] == ev.bar_ts][0])
     reject, conflicts = ev.rejected_reason, list(ev.conflicts)
-    if ev.kind in {"price", "overreaction", "volume", "volatility", "relative_strength"}:
-        act = ctx.actions.get(ctx.session_date(i))
-        if act:
-            div, split = act
-            if split:
-                reject = reject or f"corporate_action:split({split:g})"
-            if div:
-                px = float(ctx.close.iloc[i - 1]) if i else float(ctx.close.iloc[i])
-                conflicts.append(f"ex-dividend day: dividend {div:g} = {div / px:.2%} of price")
+    if ev.kind in {"price", "overreaction", "volume", "volatility", "relative_strength", "correlation"}:
+        start = i
+        if ev.source_bar_ts is not None:
+            start = int(ctx.df["ts"].searchsorted(ev.source_bar_ts))
+        dates = {ctx.session_date(j): j for j in range(i, start - 1, -1)}
+        for day, j in sorted(dates.items()):
+            act = ctx.actions.get(day)
+            if act:
+                div, split = act
+                if split:
+                    reject = reject or f"corporate_action:split({split:g}){label}"
+                if div:
+                    px = float(ctx.close.iloc[max(0, j - 1)])
+                    conflicts.append(f"ex-dividend day: dividend {div:g} = {div / px:.2%} of price{label}")
         vol = float(ctx.df["volume"].iloc[i])
         if vol == 0:
-            conflicts.append("zero-volume bar: possible stale print")
+            conflicts.append(f"zero-volume bar: possible stale print{label}")
         elif ev.kind in {"price", "overreaction"}:
             rv = ctx.rvol.iloc[i]
             if rv == rv and rv < 0.3:
@@ -78,6 +83,19 @@ def run_detectors(
     for ctx in ok.values():
         for d in detectors:
             events += [justify(e, ctx) for e in d.detect(ctx)]
-    for d in cross:
-        events += d.detect(ok)
+    return events + cross_events(ok, cross)
+
+
+def cross_events(
+    contexts: dict[str, SeriesContext], detectors: list[CrossSeriesDetector]
+) -> list[AnomalyEvent]:
+    events = []
+    for detector in detectors:
+        for event in detector.detect(contexts):
+            legs = event.symbol.split("~")
+            if event.comparison_symbol is not None and event.comparison_symbol not in legs:
+                legs.append(event.comparison_symbol)
+            for symbol in legs:
+                event = justify(event, contexts[symbol], label=f" ({symbol})")
+            events.append(event)
     return events
