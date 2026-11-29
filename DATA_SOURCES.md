@@ -37,13 +37,22 @@ Bid/ask quotes, order-book snapshots, funding rates, open interest/basis, multi-
 
 ## Backtest interpretation
 
-Coverage is the most recent cached revision, filtered on bar end at the chosen cutoff.
-The cache holds no archival point-in-time vintages. The universe contains today's
-watchlist symbols and is survivorship-biased. Yahoo's split-restated history is already
-on one share-price scale, so the simulator applies no additional split share adjustment.
-A later provider restatement can still change old replay inputs, and a split cannot be
-reconstructed on the original share scale from the current cache. Simulated dividend
-entitlement is the quantity held before the ex-session open. The ledger credits the cash
-when the daily record closes, using the ex-date as a proxy for payment date. An intraday
-exit before the dividend becomes observable keeps its original trade record. The later
-dividend is recorded as a separate cash credit and enters portfolio returns.
+Coverage uses the most recent cached revision. The replay admits opens strictly before
+the cutoff and closes through it. The cache has no archived point-in-time vintages and
+uses the current watchlist. The engine requires an explicit versioned price basis.
+For split-adjusted inputs, whole-share sizing uses split metadata from the same fetch
+basis to translate contemporaneous units into stored units. A snapshot truncated in time
+must retain its basis metadata. Raw input containing a recorded split in the replay is
+rejected. Later provider revisions can change the available vintage and historical values.
+
+Dividend entitlement uses shares held before the ex-session open. The completed daily
+action record recognizes a receivable and attributes it to the associated trade, including
+a trade closed earlier that session. Cash becomes available only at the supplied payable
+timestamp, after the action is known. The cache omits payable timestamps, so its dividend
+credits remain receivables. The daily action source provides ex-date amounts on the
+corresponding cached share-price basis.
+
+Leverage scenarios use cached underlying OHLCV. They lack broker marks, historical funding,
+borrow schedules, verified fee and margin schedules, leveraged-instrument quotes and
+historical coverage of delisted symbols. Perpetual and margin rules are hypothetical.
+Daily-reset ETF paths are derived from underlying prices.

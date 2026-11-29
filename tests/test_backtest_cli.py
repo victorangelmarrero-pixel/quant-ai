@@ -66,6 +66,11 @@ def test_backtest_has_no_broker_network_or_llm_imports():
         "brokers",
         "execution",
         "requests",
+        "robin_stocks",
+        "importlib",
+        "urllib3",
+        "websocket",
+        "websockets",
         "httpx",
         "http",
         "urllib",
@@ -80,7 +85,8 @@ def test_backtest_has_no_broker_network_or_llm_imports():
         "yfinance",
         "ccxt",
     }
-    for source in (ROOT / "src" / "quant_ai" / "backtest").rglob("*.py"):
+    package = ROOT / "src" / "quant_ai"
+    for source in [package / "config.py", *(package / "backtest").rglob("*.py")]:
         for node in ast.walk(ast.parse(source.read_text())):
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]
@@ -90,3 +96,36 @@ def test_backtest_has_no_broker_network_or_llm_imports():
                 continue
             for name in modules:
                 assert not (set(name.split(".")) & prohibited), (source, name)
+
+
+def test_cached_leverage_cli_labels_and_structure(cache):
+    args = [
+        sys.executable,
+        "-m",
+        "quant_ai.backtest",
+        "leverage",
+        "--timeframe",
+        "1d",
+        "--symbols",
+        "SPY",
+        "--data-dir",
+        str(cache),
+        "--as-of",
+        "2026-11-27T21:00:00Z",
+        "--instrument-type",
+        "margin",
+        "--profile",
+        "aggressive",
+        "--max-leverage",
+        "2",
+        "--position-usd",
+        "5,100",
+    ]
+    report = json.loads(subprocess.check_output([*args, "--json"], cwd=ROOT, text=True, timeout=50))
+    assert report["label"] == "HYPOTHETICAL SIMULATION (rules, funding, borrow are UNVERIFIED assumptions)"
+    assert report["path_label"] == "HISTORICAL PATH (cached data, survivorship-biased)"
+    assert report["claim"] == "NO SUPPORTED PROFITABILITY CLAIM"
+    assert report["instruments"]["margin"]["profiles"]["aggressive"]["train_grid"]
+    assert {"cash_baseline", "configurations_searched", "anomaly_profitability"} <= report.keys()
+    brief = subprocess.check_output(args, cwd=ROOT, text=True, timeout=50)
+    assert report["label"] in brief and report["path_label"] in brief and report["claim"] in brief

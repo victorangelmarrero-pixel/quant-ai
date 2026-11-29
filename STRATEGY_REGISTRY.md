@@ -49,13 +49,18 @@ When the event lacks a move direction, it uses that bar's open-to-close move. Fl
 unscored. Pair hypotheses measure the first leg, and short-direction returns are research
 observations. Event windows within a hypothesis are spaced by at least the holding horizon.
 
-Circular block shifts compare each observed mean against unconditional same-series returns
-of the same horizon. Benjamini–Hochberg controls FDR across the configured detector, symbol,
-timeframe, horizon and direction family under its dependence assumptions. The report also
-includes Bonferroni-adjusted p-values. Candidate evidence requires at least 30 independent
-events by default, BH significance, positive mean net return, and positive mean net return in
-the chronological second half. Rotations assume an approximately stationary null. Short
-histories, gaps, dependent hypotheses and limited permutation resolution reduce power.
+Discovery uses the first chronological half. Labels that cross the boundary are purged.
+The matched null draws non-overlapping same-series windows within entry time-of-day and
+prior-volatility terciles. The discovery configuration fixes the tercile boundaries.
+Benjamini–Yekutieli controls the declared family under arbitrary dependence among valid
+p-values. Benjamini–Hochberg is reported alongside it. The report gives the nominal and
+realized p-value resolution. Selected hypotheses must separately meet the holdout
+sample minimum, corrected significance and positive net return. Exchangeability within
+strata and the OHLCV cost model remain assumptions.
+
+The leverage report can replay candidate holdout triggers with the selected instrument,
+strategy brackets, next-open timed exits and simulated costs. These are descriptive
+research outcomes.
 
 ## Not available (no data yet; they never emit events)
 cross_exchange_arbitrage, etf_dislocation, funding_rate_anomaly, order_book_imbalance, lead_lag.

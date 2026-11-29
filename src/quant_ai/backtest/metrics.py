@@ -51,21 +51,53 @@ def trade_metrics(trades: list[Trade], *, ratios: bool) -> dict:
     }
 
 
-def equity_returns(result: BacktestResult) -> tuple[np.ndarray, np.ndarray, int]:
-    """Mixed-market portfolios use UTC daily closes on a 365-day basis."""
+def return_clock(result: BacktestResult):
+    """Observe completed closes on expected market time; mixed books use UTC days."""
     asset = result.asset_classes[0]
-    annual_periods = periods_per_year(result.timeframe, asset)
-    marked = pd.Series([row.equity for row in result.ledger], dtype=float)
+    annual = periods_per_year(result.timeframe, asset)
+    marked = pd.Series(
+        [row.equity for row in result.ledger],
+        index=pd.DatetimeIndex([row.at for row in result.ledger]),
+        dtype=float,
+    )
+    expected = (
+        pd.DatetimeIndex(result.expected_return_times) if result.expected_return_times else marked.index
+    )
     if AssetClass.CRYPTO in result.asset_classes and any(a.is_us_session for a in result.asset_classes):
-        annual_periods = 365
-        if len(marked):
-            marked.index = pd.DatetimeIndex([row.at for row in result.ledger])
-            daily = marked.groupby(marked.index.ceil("D")).last()
-            calendar = pd.date_range(daily.index[0], daily.index[-1], freq="D")
-            marked = daily.reindex(calendar).ffill()
+        annual = 365
+        marked = marked.groupby(marked.index.ceil("D")).last()
+        expected = expected.ceil("D").unique()
+    observed = len(marked.index.intersection(expected))
+    return (
+        marked,
+        annual,
+        {
+            "basis": "UTC day" if annual == 365 else result.timeframe.value,
+            "expected_periods": len(expected),
+            "observed_periods": observed,
+            "coverage": min(observed / len(expected), result.bar_coverage) if len(expected) else 0,
+        },
+    )
+
+
+def equity_returns(result: BacktestResult) -> tuple[np.ndarray, np.ndarray, int]:
+    marked, annual, _ = return_clock(result)
     path = np.r_[result.starting_capital, marked.to_numpy()]
     returns = np.divide(np.diff(path), path[:-1], out=np.zeros(len(path) - 1), where=path[:-1] > 0)
-    return path, returns, annual_periods
+    return path, returns, annual
+
+
+def average_commitment(result):
+    if len(result.risk_marks) < 2:
+        return float(np.mean([row.committed for row in result.ledger])) if result.ledger else 0
+    start, end = result.risk_marks[0].at, result.risk_marks[-1].at
+    if end <= start:
+        return 0.0
+    dollar_seconds = sum(
+        row.committed * (next_row.at - row.at).total_seconds()
+        for row, next_row in zip(result.risk_marks, result.risk_marks[1:], strict=False)
+    )
+    return dollar_seconds / (end - start).total_seconds()
 
 
 def summarize(
@@ -75,14 +107,20 @@ def summarize(
         raise ValueError("sample limits and block size must be positive")
     path, returns, annual_periods = equity_returns(result)
     blocks = len(returns) // period_block
-    enough = len(result.trades) >= min_trades and blocks >= min_periods
+    _, _, clock = return_clock(result)
+    sample_counts_met = len(result.trades) >= min_trades and blocks >= min_periods
+    enough = sample_counts_met and clock["coverage"] == 1
     start = result.starting_capital
-    dd = drawdown(np.r_[start, [row.equity for row in result.ledger]])
-    net = path[-1] / start - 1
-    gross = net + (result.ledger[-1].costs / start if result.ledger else 0)
+    risk = result.risk_marks or result.ledger
+    dd = drawdown(np.r_[start, [row.equity for row in risk]])
+    period_dd = drawdown(path)
+    end = risk[-1].equity if risk else start
+    costs = risk[-1].costs if risk else 0
+    net = end / start - 1
+    gross = net + costs / start
     annualized = None
-    if enough and path[-1] > 0:
-        exponent = np.log(path[-1] / start) * annual_periods / len(returns)
+    if sample_counts_met and clock["expected_periods"] and path[-1] > 0:
+        exponent = np.log(path[-1] / start) * annual_periods / clock["expected_periods"]
         if exponent < 709:
             annualized = float(np.expm1(exponent))
     std = returns.std(ddof=1) if enough and len(returns) > 1 else 0
@@ -104,30 +142,34 @@ def summarize(
         "claim": result.claim,
         "insufficient_sample": not enough,
         "independent_period_blocks": blocks,
+        "block_independence_assumed": True,
+        "return_clock": clock,
+        "benchmark_status": result.benchmark_status,
         "period_block": period_block,
         "min_period_blocks": min_periods,
         "min_trades": min_trades,
         "periods": len(returns),
         "periods_per_year": annual_periods,
-        "net_profit_usd": float(path[-1] - start),
+        "net_profit_usd": float(end - start),
         "net_return": float(net),
         "gross_return": float(gross),
         "cost_drag": float(gross - net),
-        "cost_drag_usd": result.ledger[-1].costs if result.ledger else 0.0,
+        "cost_drag_usd": costs,
         "annualized_return": annualized,
         "sharpe": float(returns.mean() / std * sqrt(annual_periods)) if std else None,
         "sortino": float(returns.mean() / downside * sqrt(annual_periods)) if downside else None,
-        "calmar": annualized / float(dd.max()) if annualized is not None and dd.max() else None,
+        "calmar": annualized / float(dd.max()) if enough and annualized is not None and dd.max() else None,
         "max_drawdown": float(dd.max()),
-        "max_drawdown_duration": _longest(dd > 0),
+        "max_drawdown_duration": _longest(period_dd > 0),
         "exposure": sum(row.exposed for row in ledger) / len(ledger) if ledger else 0,
-        "average_capital_committed": float(np.mean([row.committed for row in ledger])) if ledger else 0,
+        "average_capital_committed": average_commitment(result),
         "capital_utilization": float(np.mean([row.committed / row.equity for row in positive]))
         if positive
         else 0,
         "idle_cash_pct": float(np.mean([100 * row.cash / row.equity for row in positive]))
         if positive
         else 100,
+        "gap_loss_beyond_stop_usd": sum(t.gap_loss_beyond_stop for t in result.trades),
         **trade_metrics(result.trades, ratios=enough),
         "breakdowns": groups,
     }

@@ -28,6 +28,7 @@ Scan the cached market (no network, no AI; add `--refresh` to update data first)
 .venv/bin/python -m quant_ai.backtest validate --symbols SPY --timeframe 1d
 .venv/bin/python -m quant_ai.backtest anomalies --timeframe all
 .venv/bin/python -m quant_ai.backtest smallaccount --symbols BTC/USD --timeframe 1h --json
+.venv/bin/python -m quant_ai.backtest leverage --symbols SPY BTC/USD --timeframe 1d --profile all
 ```
 
 The default account starts at $100. Use `--as-of` for an ISO 8601 cutoff, `--data-dir` for an

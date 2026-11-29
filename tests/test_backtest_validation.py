@@ -11,7 +11,7 @@ from test_backtest_engine import Scripted, entry, flat, market
 
 from quant_ai.backtest import NO_CLAIM, SYNTHETIC
 from quant_ai.backtest.anomaly_validation import benjamini_hochberg, permutation_pvalue, validate_anomalies
-from quant_ai.backtest.engine import BacktestResult, Ledger, MarketSeries, run_backtest
+from quant_ai.backtest.engine import SPLIT_ADJUSTED, BacktestResult, Ledger, MarketSeries, run_backtest
 from quant_ai.backtest.metrics import periods_per_year, summarize
 from quant_ai.backtest.smallaccount import pareto_efficient, small_account_study
 from quant_ai.backtest.validation import (
@@ -132,7 +132,7 @@ def test_anomaly_replay_next_open_and_complete_family():
     bars.loc[j, "low"] = 65
     bars.loc[j, "close"] = bars.loc[j - 1, "close"]
     bars.loc[j, "high"] = max(bars.loc[j, "high"], bars.loc[j, "close"])
-    series = MarketSeries("TEST", AssetClass.CRYPTO, Timeframe.H1, bars)
+    series = MarketSeries("TEST", AssetClass.CRYPTO, Timeframe.H1, bars, price_basis=SPLIT_ADJUSTED)
     report = validate_anomalies([series], horizons=(1, 3), permutations=19)
     assert report["label"] == SYNTHETIC
     assert report["family_size"] == 2 * (4 * 4 + 2 * 2 + 1)
@@ -281,7 +281,7 @@ def test_detected_synthetic_effect_passes_all_anomaly_gates():
     starts = np.arange(130, n - 20, 20) + rng.integers(0, 12, size=len(np.arange(130, n - 20, 20)))
     bars.loc[starts, ["open", "high", "low", "close"]] = [100, 125, 98, 125]
     bars.loc[starts + 1, ["open", "high", "low", "close"]] = [120, 130, 119, 130]
-    series = MarketSeries("TEST", AssetClass.CRYPTO, Timeframe.H1, bars)
+    series = MarketSeries("TEST", AssetClass.CRYPTO, Timeframe.H1, bars, price_basis=SPLIT_ADJUSTED)
     report = validate_anomalies([series], horizons=(1,))
     target = next(
         row

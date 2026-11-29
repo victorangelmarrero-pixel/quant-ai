@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from quant_ai.backtest.costs import AssetCosts, CostModel
-from quant_ai.backtest.engine import MarketSeries, run_backtest
+from quant_ai.backtest.engine import SPLIT_ADJUSTED, MarketSeries, run_backtest
 from quant_ai.config import CapitalConfig
 from quant_ai.data.models import AssetClass, Timeframe
 
@@ -33,7 +33,13 @@ def market(rows, asset=AssetClass.CRYPTO, symbol="TEST"):
     )
     df = pd.DataFrame(rows, columns=["open", "high", "low", "close", "signal"])
     df = df.assign(ts=ts, volume=10_000.0, dividend=float("nan"), split_ratio=float("nan"))
-    return MarketSeries(symbol, asset, Timeframe.H1 if asset == AssetClass.CRYPTO else Timeframe.D1, df)
+    return MarketSeries(
+        symbol,
+        asset,
+        Timeframe.H1 if asset == AssetClass.CRYPTO else Timeframe.D1,
+        df,
+        price_basis=SPLIT_ADJUSTED,
+    )
 
 
 flat = (100, 101, 99, 100, 0)
@@ -157,11 +163,12 @@ def test_dividend_for_prior_session_holder_only():
     result = run_backtest(
         [market_data], Scripted(), position_usd=20, costs=CostModel(equity=free), max_holding_bars=2
     )
-    # Entry at session two's open excludes its $9 dividend. Session three pays $2 x 0.2.
+    # Entry at session two's open excludes its $9 dividend. Session three recognizes $2 x 0.2.
     assert result.dividends == pytest.approx(0.40)
     assert result.trades[0].gross_pnl == pytest.approx(0.40)
     assert result.ledger[1].cash == pytest.approx(80)
-    assert result.ledger[2].cash == pytest.approx(80.40)
+    assert result.ledger[2].cash == pytest.approx(80)
+    assert result.ledger[2].receivables == pytest.approx(0.40)
 
 
 def test_max_trades_per_day_across_portfolio_and_max_open_positions():
@@ -207,13 +214,16 @@ def test_cutoff_and_mutated_future_trade_log():
     assert prefix.pending_orders == ("TEST",)
 
 
-def test_forming_bar_is_invisible_even_if_opened():
+def test_forming_bar_exposes_only_its_open():
     data = market([entry, flat])
     cutoff = data.bars["ts"].iloc[1] + pd.Timedelta(minutes=1)
-    assert not run_backtest([data], Scripted(), as_of=cutoff).fills
+    result = run_backtest([data], Scripted(), as_of=cutoff)
+    assert [fill.side for fill in result.fills] == ["buy"]
+    assert result.span["TEST"]["bars"] == 1
+    assert not result.trades
 
 
-def test_intraday_dividend_does_not_rewrite_trade_that_exited_before_record_close():
+def test_intraday_dividend_attributes_after_exit_without_changing_prior_ledger():
     daily = market([flat, flat], asset=AssetClass.EQUITY).bars
     daily["dividend"] = [float("nan"), 2.0]
     a, b = daily["ts"]
@@ -221,15 +231,19 @@ def test_intraday_dividend_does_not_rewrite_trade_that_exited_before_record_clos
     rows = [entry, flat, (80, 81, 79, 80, 0), (80, 81, 79, 80, 0)]
     bars = market(rows).bars
     bars["ts"] = [a + 5 * one_hour, a + 6 * one_hour, b, b + one_hour]
-    market_data = MarketSeries("TEST", AssetClass.EQUITY, Timeframe.H1, bars, daily)
+    market_data = MarketSeries(
+        "TEST", AssetClass.EQUITY, Timeframe.H1, bars, daily, price_basis=SPLIT_ADJUSTED
+    )
     opts = dict(position_usd=20, costs=CostModel(equity=free))
     early = run_backtest([market_data], Scripted(), as_of=b + 2 * one_hour, **opts)
     later = run_backtest([market_data], Scripted(), as_of=b + pd.Timedelta(hours=6, minutes=30), **opts)
-    assert early.trades == later.trades and len(early.trades) == 1
+    assert len(early.trades) == len(later.trades) == 1
+    assert later.trades[0].net_pnl == pytest.approx(early.trades[0].net_pnl + 0.40)
     assert early.ledger == later.ledger[: len(early.ledger)]
     assert early.dividends == 0.0
     assert later.dividends == pytest.approx(0.40)
-    assert later.ledger[-1].equity == pytest.approx(96.40)
+    assert later.risk_marks[-1].equity == pytest.approx(96.40)
+    assert later.risk_marks[-1].cash == pytest.approx(96.0)
 
 
 def test_next_open_can_differ_from_signal_close():

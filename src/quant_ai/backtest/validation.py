@@ -1,16 +1,17 @@
 """Chronological evaluation, resampling and benchmarks for strategy research."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from math import isfinite
 
 import numpy as np
+import pandas as pd
 
 from quant_ai.backtest import HISTORICAL, NO_CLAIM, SURVIVORSHIP, SYNTHETIC
-from quant_ai.backtest.engine import MarketSeries, run_backtest
-from quant_ai.backtest.metrics import drawdown, equity_returns, summarize
+from quant_ai.backtest.engine import MarketSeries, run_backtest, validate_holding_bars
+from quant_ai.backtest.metrics import drawdown, equity_returns, return_clock, summarize
 from quant_ai.config import CapitalConfig
-from quant_ai.data.calendar import bar_end_times
+from quant_ai.data.calendar import bar_end_times, expected_bar_starts
 from quant_ai.strategies import MeanReversion, Momentum, TrendFollowing
 
 PRELIMINARY = "PRELIMINARY EVIDENCE (out-of-sample, net of costs)"
@@ -40,7 +41,7 @@ def claim_verdict(trades, net_return, expected_value_ci, random_p, period_profit
     return ClaimVerdict(NO_CLAIM if reasons else PRELIMINARY, tuple(reasons))
 
 
-def moving_blocks(values, *, block_size=5, samples=999, seed=0):
+def moving_blocks(values, *, block_size=5, samples=999, seed=0, circular=False):
     """Sample consecutive non-circular blocks with replacement, then cut to length."""
     values = np.asarray(values, dtype=float)
     if values.ndim != 1 or not np.isfinite(values).all() or not 1 <= block_size <= len(values):
@@ -48,23 +49,29 @@ def moving_blocks(values, *, block_size=5, samples=999, seed=0):
     if samples < 1:
         raise ValueError("samples must be positive")
     count = (len(values) + block_size - 1) // block_size
-    starts = np.random.default_rng(seed).integers(0, len(values) - block_size + 1, size=(samples, count))
+    limit = len(values) if circular else len(values) - block_size + 1
+    starts = np.random.default_rng(seed).integers(0, limit, size=(samples, count))
     indices = (starts[:, :, None] + np.arange(block_size)).reshape(samples, -1)
-    return values[indices[:, : len(values)]]
+    return values[indices[:, : len(values)] % len(values)]
 
 
 def _interval(values):
     return np.quantile(values, [0.025, 0.975]).tolist()
 
 
-def bootstrap_report(period_returns, trade_pnl, *, block_size=5, samples=999, seed=0, ruin_threshold=0.50):
+def bootstrap_report(
+    period_returns, trade_pnl, *, trade_counts=None, block_size=5, samples=999, seed=0, ruin_threshold=0.50
+):
     """Ruin is first passage below a fraction of initial equity on a resampled path."""
     if not 0 < ruin_threshold < 1 or min(block_size, samples) < 1:
         raise ValueError("invalid bootstrap configuration")
     returns, pnl = np.asarray(period_returns), np.asarray(trade_pnl)
+    counts = np.ones(len(pnl)) if trade_counts is None else np.asarray(trade_counts)
     result = {
+        "portfolio_trade_clusters": len(pnl),
+        "endpoint_sensitive": None,
         "sample_size": len(returns),
-        "trade_sample_size": len(pnl),
+        "trade_sample_size": int(counts.sum()),
         "block_size": block_size,
         "samples": samples,
         "seed": seed,
@@ -93,9 +100,24 @@ def bootstrap_report(period_returns, trade_pnl, *, block_size=5, samples=999, se
                 min(1.0, (center + width) / (1 + z * z / samples)),
             ],
         )
-    if len(pnl) >= 2 * block_size:
-        draws = moving_blocks(pnl, block_size=block_size, samples=samples, seed=seed + 1)
-        result["expected_value_usd_ci"] = _interval(draws.mean(axis=1))
+    if np.count_nonzero(counts) >= 2 * block_size:
+
+        def expectancy(circular):
+            options = dict(block_size=block_size, samples=samples, seed=seed + 1, circular=circular)
+            dollars = moving_blocks(pnl, **options).sum(axis=1)
+            trades = moving_blocks(counts, **options).sum(axis=1)
+            return dollars[trades > 0] / trades[trades > 0]
+
+        draws = expectancy(True)
+        interior = expectancy(False)
+        if len(draws) and len(interior):
+            ci = _interval(draws)
+            observed = pnl.sum() / counts.sum()
+            endpoint_shift = abs(interior.mean() - observed)
+            sensitivity = endpoint_shift > 0.25 * max(abs(observed), 1e-12)
+            result["endpoint_sensitive"] = bool(sensitivity or (ci[0] > 0) != (_interval(interior)[0] > 0))
+            if not result["endpoint_sensitive"]:
+                result["expected_value_usd_ci"] = ci
     return result
 
 
@@ -164,13 +186,30 @@ def _with_schedule(market, entries, exits):
 
 def _buy_hold(market, start, end, capital, **options):
     ends = bar_end_times(market.bars, market.asset_class, market.timeframe)
-    first, last_open = ends.searchsorted(start), market.bars["ts"].searchsorted(end, side="left") - 1
-    # Predetermined last observed open liquidation puts both sides' costs in the benchmark.
-    entries, exits = ([first], [last_open - 1]) if first + 1 < last_open else ([], [])
+    opens = market.execution_opens(end)
+    next_open = {at: i for i, at in enumerate(opens.ts)}
+    open_slots = ()
+    if len(opens):
+        expected = expected_bar_starts(
+            market.asset_class, market.timeframe, opens.ts.iloc[0], opens.ts.iloc[-1]
+        )
+        open_slots = expected.get_indexer(opens.ts)
+    slots = {at: i for i, at in enumerate(ends)}
+    candidates = [
+        (signal, i + 1)
+        for close, signal in slots.items()
+        if close >= start
+        and (i := next_open.get(market.bars.ts.iloc[signal], -1)) >= 0
+        and i + 1 < len(opens)
+        and open_slots[i + 1] - open_slots[i] == 1
+    ]
+    entries, exits = ([], [])
+    if len(candidates) >= 2 and candidates[0][1] < candidates[-1][1]:
+        entries, exits = [candidates[0][0]], [candidates[-1][0]]
     benchmark_capital = capital.model_copy(
         update={"max_position_pct_of_equity": 100, "min_cash_reserve_pct": 0}
     )
-    return run_backtest(
+    result = run_backtest(
         [_with_schedule(market, entries, exits)],
         _Baseline("buy_and_hold"),
         capital=benchmark_capital,
@@ -183,73 +222,69 @@ def _buy_hold(market, start, end, capital, **options):
         **options,
     )
 
+    result.benchmark_status = "completed" if result.trades else "no aligned round trip"
+    return result
 
-def _random_benchmark(markets, actual, start, end, *, seed, trials, capital, engine_options):
-    """Draw feasible exact symbol/holding-bar matches. Compare full marked portfolio returns."""
-    durations = defaultdict(list)
-    for t in actual.trades:
-        durations[t.symbol].append(t.holding_bars)
+
+class _RandomEntry:
+    def __init__(self, strategy, rng, start, end, deadlines, markets):
+        self.name = strategy.name
+        self.entry_indicators = strategy.entry_indicators
+        self.warmup_bars = strategy.warmup_bars
+        self.strategy = strategy
+        self.rng = rng
+        self.start = start
+        self.end = end
+        self.deadlines = deadlines
+        self.markets = markets
+
+    def compute(self, bars):
+        symbol = bars.attrs["backtest_symbol"]
+        market = self.markets[symbol]
+        feature = self.strategy.compute(bars)
+        ends = bar_end_times(bars, market.asset_class, market.timeframe)
+        close = bars["close"]
+        required = ["close", "atr", *self.entry_indicators, "stop_dist", "tp_dist"]
+        eligible = np.isfinite(feature[required]).all(axis=1) & (feature.stop_dist > 0)
+        eligible &= (feature.stop_dist < close) & (feature.tp_dist > 0)
+        eligible &= ~feature.get("insufficient", np.zeros(len(bars), dtype=bool))
+        eligible &= (ends >= self.start) & (ends < self.deadlines.get(symbol, self.end))
+        eligible.iloc[: self.warmup_bars - 1] = False
+        count = int((feature.long_entry & eligible).sum())
+        entries = np.zeros(len(bars), dtype=bool)
+        entries[self.rng.choice(np.flatnonzero(eligible), size=count, replace=False)] = True
+        return feature.assign(long_entry=entries)
+
+
+def _random_benchmark(
+    markets, strategy, actual, start, end, *, seed, trials, capital, deadlines, engine_options
+):
+    """Shuffle each symbol's eligible long signal count; retain the execution policy."""
     metadata = {
         "requested_trials": trials,
         "seed": seed,
-        "assumption": "random feasible long entries matched to closed-trade symbol and holding-bar counts",
+        "assumption": "uniform eligible timing with fixed symbol signal counts and the same execution policy",
     }
-    if not durations:
+    if not actual.trades:
         return metadata | {"p_value": None, "rank": None, "matched_trials": 0, "net_returns": []}
     rng = np.random.default_rng(seed)
-    candidates = {}
-    for market in markets:
-        ends = bar_end_times(market.bars, market.asset_class, market.timeframe)
-        first = int(ends.searchsorted(start))
-        last = int(ends.searchsorted(end, side="right")) - 1
-        candidates[market.symbol] = (first + 1, last)
+    sources = {market.symbol: market for market in markets}
     observed = summarize(actual)["net_return"]
     net_returns = []
-    for _ in range(trials * 2):
-        sampled = []
-        feasible = True
-        for market in markets:
-            first, last = candidates[market.symbol]
-            occupied = set()
-            entries, exits = [], []
-            for duration in rng.permutation(durations.get(market.symbol, [])):
-                # Occupied bars include the exit open. One strategy position per symbol.
-                allowed = [
-                    i
-                    for i in range(first, last - duration + 1)
-                    if occupied.isdisjoint(range(i, i + duration + 1))
-                ]
-                if not allowed:
-                    feasible = False
-                    break
-                i = int(rng.choice(allowed))
-                occupied.update(range(i, i + duration + 1))
-                entries.append(i - 1)
-                exits.append(i + duration - 1)
-            if not feasible:
-                break
-            sampled.append(_with_schedule(market, entries, exits))
-        if not feasible:
-            continue
+    for _ in range(trials):
         result = run_backtest(
-            sampled,
-            _Baseline("random_entry"),
+            markets,
+            _RandomEntry(strategy, rng, start, end, deadlines, sources),
             capital=capital,
             trade_start=start,
             as_of=end,
-            brackets_enabled=False,
-            max_cost_to_reward=None,
+            entry_cutoffs=deadlines,
             **engine_options,
         )
-        matched = Counter((t.symbol, t.holding_bars) for t in result.trades)
-        if matched != Counter((t.symbol, t.holding_bars) for t in actual.trades) or result.pending_orders:
-            continue
-        net_returns.append(result.ledger[-1].equity / result.starting_capital - 1)
-        if len(net_returns) >= trials:
-            break
-    rank = 1 + sum(r >= observed for r in net_returns) if net_returns else None
+        net_returns.append(summarize(result)["net_return"])
+    rank = 1 + sum(r >= observed - 1e-12 for r in net_returns)
     return metadata | {
-        "p_value": rank / (len(net_returns) + 1) if rank is not None else None,
+        "p_value": rank / (len(net_returns) + 1),
         "rank": rank,
         "matched_trials": len(net_returns),
         "net_returns": net_returns,
@@ -282,11 +317,12 @@ def validate_strategy(
     capital = capital or CapitalConfig()
     if label not in {SYNTHETIC, HISTORICAL}:
         raise ValueError("invalid provenance label")
-    if min(max_holding_bars, min_trades, block_size, samples, random_trials) < 1:
+    validate_holding_bars(max_holding_bars)
+    if min(min_trades, block_size, samples, random_trials) < 1:
         raise ValueError("validation sample and window sizes must be positive")
     if as_of is not None and as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
-    markets = [market.snapshot(as_of) for market in series]
+    markets = series
     if not markets or len({market.symbol for market in markets}) != len(markets):
         raise ValueError("strategy validation requires unique symbols")
     if len({market.timeframe for market in markets}) != 1:
@@ -296,33 +332,36 @@ def validate_strategy(
     else:
         if spy.timeframe != markets[0].timeframe:
             raise ValueError("SPY benchmark must use the evaluation timeframe")
-        spy = spy.snapshot(as_of)
+
     if grid is None:
         grid = parameter_grid(strategy)
     if not 1 <= len(grid) <= 9 or any(candidate.name != strategy.name for candidate in grid):
         raise ValueError("declare 1–9 parameterizations of the same strategy")
     market_ends = {
-        market.symbol: bar_end_times(market.bars, market.asset_class, market.timeframe) for market in markets
+        market.symbol: bar_end_times(market.snapshot(as_of).bars, market.asset_class, market.timeframe)
+        for market in markets
     }
     times = sorted({at for ends in market_ends.values() for at in ends})
     options = dict(engine_options, label=label, max_holding_bars=max_holding_bars)
+
+    def entry_deadlines(start, end):
+        deadlines = {}
+        for symbol, ends in market_ends.items():
+            final = int(ends.searchsorted(end, side="right"))
+            deadlines[symbol] = ends.iloc[final - max_holding_bars - 1] if final > max_holding_bars else start
+        return deadlines
 
     def run(candidate, window, *, amount=capital.starting_capital_usd):
         if not window:
             return None
         start, end = times[window.start], times[window.stop - 1]
-        deadlines = {}
-        for symbol, ends in market_ends.items():
-            # Fit the entry, max hold, and next-open exit within each series's window.
-            final = int(ends.searchsorted(end, side="right"))
-            deadlines[symbol] = ends.iloc[final - max_holding_bars - 1] if final > max_holding_bars else start
         return run_backtest(
             markets,
             candidate,
             capital=capital.model_copy(update={"starting_capital_usd": amount}),
             trade_start=start,
             as_of=end,
-            entry_cutoffs=deadlines,
+            entry_cutoffs=entry_deadlines(start, end),
             **options,
         )
 
@@ -357,9 +396,9 @@ def validate_strategy(
         ),
         "data": {
             m.symbol: {
-                "bars": len(m.bars),
-                "start": m.bars["ts"].iloc[0] if len(m.bars) else None,
-                "end": bar_end_times(m.bars, m.asset_class, m.timeframe).iloc[-1] if len(m.bars) else None,
+                "bars": len(market_ends[m.symbol]),
+                "start": m.bars["ts"].iloc[0] if len(market_ends[m.symbol]) else None,
+                "end": market_ends[m.symbol].iloc[-1] if len(market_ends[m.symbol]) else None,
             }
             for m in markets
         },
@@ -415,6 +454,8 @@ def validate_strategy(
         stitched = replace(
             first,
             ledger=stitched_ledger,
+            risk_marks=[row for part in walk_results for row in part.risk_marks],
+            expected_return_times=tuple(at for part in walk_results for at in part.expected_return_times),
             trades=[t for result in walk_results for t in result.trades],
             asset_classes=tuple(sorted({asset for result in walk_results for asset in result.asset_classes})),
         )
@@ -453,21 +494,29 @@ def validate_strategy(
         if spy is not None and len(spy.bars)
         else None,
     }
-    random_options = dict(sma_opts, max_holding_bars=max_holding_bars)
     random = _random_benchmark(
         markets,
+        selected,
         test_run,
         start,
         end,
         seed=seed,
         trials=random_trials,
         capital=capital,
-        engine_options=random_options,
+        engine_options=options,
+        deadlines=entry_deadlines(start, end),
     )
     path, returns, _ = equity_returns(test_run)
+    marked, _, coverage = return_clock(test_run)
+    clusters = defaultdict(list)
+    for trade in test_run.trades:
+        index = int(marked.index.searchsorted(pd.Timestamp(trade.exit_at)))
+        clusters[index].append(trade.net_pnl)
+    groups = [clusters[i] for i in range(len(marked))] if len(marked) not in clusters else []
     bootstrap = bootstrap_report(
-        returns,
-        [t.net_pnl for t in test_run.trades],
+        returns if coverage["coverage"] == 1 else [],
+        [sum(group) for group in groups],
+        trade_counts=[len(group) for group in groups],
         block_size=block_size,
         samples=samples,
         seed=seed,

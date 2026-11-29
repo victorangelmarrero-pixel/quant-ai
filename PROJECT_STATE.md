@@ -1,5 +1,5 @@
 # Project state
-**Phase 4C (backtesting + statistical validation) implemented and verified; awaiting approval. Verdict on cached data: NO SUPPORTED PROFITABILITY CLAIM (samples far too small). Next planned: 4D leverage research (docs/LEVERAGE_RESEARCH.md).**
+**Phase 4D (audit fixes + leverage research/capital optimisation) implemented and verified; awaiting approval. Result on cached data: every profile `NO CONFIGURATION PASSES`; NO SUPPORTED PROFITABILITY CLAIM. Leverage is hypothetical simulation only; live leverage unreachable.**
 **Phase 4B (audit remediation) complete, awaiting approval for Phase 4C. All 7 high findings fixed; M6 partial (FDR deferred); see REVIEW_LOG.md.**
 Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 
@@ -51,3 +51,14 @@ Leverage is now a permanent configurable RESEARCH/SIMULATION requirement (1x-10x
 - Data depth: need far more history (esp. intraday/crypto 5m: Kraken ~2.5 days) via a larger, user-approved data download before any claim is possible; delisted symbols for survivorship.
 - Independent Codex audit of `backtest/` recommended; liquidity uses prior-bar dollar volume (assumption); costs assumed.
 - Phase 4D leverage simulation; Phase 5 risk engine/optimization; Phase 7 broker verification (fractional shares, min orders, eligibility) remain.
+
+## Phase 4D summary
+- Part A: all 11 Phase 4C audit findings fixed (see REVIEW_LOG.md). Part B: `backtest/leverage.py`, `leverage_math.py`, `optimizer.py`, `LeverageConfig` (simulation off by default, max 10x, `live_leverage_allowed=True` rejected, instrument rule table UNVERIFIED), CLI `python -m quant_ai.backtest leverage`.
+- Models: margin (borrow interest), perp (hypothetical funding scenarios, adverse-first liquidation, open-gap shortfall beyond collateral => ruin), synthetic daily-reset leveraged ETF; stop-to-liquidation buffer; ruin via block-bootstrap re-simulation; CVaR, drawdown incl. intrabar marks; joint size x leverage optimiser on train windows only, frozen choice vs 1x on matched holdouts; conservative/balanced/aggressive profiles. Codex set balanced = 50% allocation cap, 10% reserve (my spec left it open; adjust if desired). Aggressive grid includes $100 at 10x.
+- Verified by Claude: 286 tests pass (249 prior + 37 new, 3 prior tests changed for audited behavior), ruff clean, liquidation known answers (10x/5% => 95.0; short 105.0), daily-reset decay (0.96 vs 0.99), config guards, CLI on cache.
+- Cached-data outcome: training evaluations show 10-24 closed trades (<30 minimum); perps have no eligible aligned cached path; zero anomaly candidates. Leverage conclusions are IMPOSSIBLE on this data: no funding history, no leveraged-instrument quotes, no broker marks, survivorship-biased universe, tiny samples.
+
+## Blockers / needs user approval
+- Larger historical datasets (esp. multi-year daily for many symbols incl. delisted, deeper crypto/perp data with funding history) require your approval before any download; free-source limits documented in DATA_SOURCES.md.
+- Phase 4D code (leverage engine/optimiser) has not had its own independent audit.
+- Phase 5 (risk engine/portfolio optimisation) and Phase 7 (broker verification: Robinhood products, Puerto Rico eligibility, min collateral/orders, fees, margin rules, official API) remain.

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import MappingProxyType
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -87,6 +89,144 @@ class CapitalConfig(BaseModel):
         return self
 
 
+LeverageInstrument = Literal["spot", "margin", "perp", "leveraged_etf"]
+UNVERIFIED_LEVERAGE = (
+    "UNVERIFIED pending Phase 7 broker verification (Robinhood eligibility, Puerto Rico, "
+    "minimum collateral, order sizes, API)"
+)
+
+
+class InstrumentRules(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    instrument_type: LeverageInstrument
+    max_leverage: int = Field(1, ge=1, le=10, strict=True)
+    initial_margin_rate: float = Field(1, gt=0, le=1)
+    maintenance_margin_rate: float = Field(0, ge=0, lt=1)
+    borrow_rate_annual: float = Field(0, ge=0)
+    funding_interval_hours: int = Field(8, ge=1, strict=True)
+    funding_bps: float = Field(0, gt=-10_000, lt=10_000)
+    taker_fee_bps: float = Field(0, ge=0, lt=10_000)
+    maker_fee_bps: float = Field(0, ge=0, lt=10_000)
+    liquidation_fee_bps: float = Field(0, ge=0, lt=10_000)
+    shorts_allowed: bool = False
+    etf_expense_ratio: float = Field(0, ge=0, lt=1)
+    etf_financing_drag_annual: float = Field(0, ge=0, lt=1)
+    min_collateral_usd: float = Field(1, gt=0)
+    min_order_usd: float = Field(1, gt=0)
+
+    @model_validator(mode="after")
+    def _coherent(self):
+        if self.maintenance_margin_rate >= self.initial_margin_rate:
+            raise ValueError("maintenance margin must be below initial margin")
+        if self.instrument_type == "spot" and self.max_leverage != 1:
+            raise ValueError("spot is limited to 1x")
+        if self.instrument_type != "perp" and self.shorts_allowed:
+            raise ValueError("shorts are available only in hypothetical perp rules")
+        if self.instrument_type in {"margin", "perp"} and self.max_leverage * self.initial_margin_rate > 1:
+            raise ValueError("maximum multiplier exceeds initial margin")
+        return self
+
+
+INSTRUMENT_RULES = MappingProxyType(
+    {
+        "spot": InstrumentRules(instrument_type="spot"),
+        "margin": InstrumentRules(
+            instrument_type="margin",
+            max_leverage=2,
+            initial_margin_rate=0.5,
+            maintenance_margin_rate=0.30,
+            borrow_rate_annual=0.12,
+            liquidation_fee_bps=25,
+            min_collateral_usd=5,
+        ),
+        "perp": InstrumentRules(
+            instrument_type="perp",
+            max_leverage=10,
+            initial_margin_rate=0.10,
+            maintenance_margin_rate=0.045,
+            funding_bps=1,
+            taker_fee_bps=10,
+            maker_fee_bps=5,
+            liquidation_fee_bps=50,
+            shorts_allowed=True,
+            min_collateral_usd=5,
+            min_order_usd=5,
+        ),
+        "leveraged_etf": InstrumentRules(
+            instrument_type="leveraged_etf",
+            max_leverage=3,
+            etf_expense_ratio=0.01,
+            etf_financing_drag_annual=0.06,
+        ),
+    }
+)
+
+
+class LeverageProfile(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    max_leverage: int = Field(ge=1, le=10, strict=True)
+    max_ruin: float = Field(ge=0, le=1)
+    max_drawdown: float = Field(gt=0, le=1)
+    allocation_pct: float = Field(gt=0, le=100)
+    reserve_pct: float = Field(ge=0, lt=100)
+
+
+class LeverageConfig(BaseModel):
+    """Research controls. Constructing settings cannot enable live leverage."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    leverage_simulation_enabled: bool = False
+    max_simulated_leverage: int = Field(1, ge=1, le=10, strict=True)
+    live_leverage_allowed: Literal[False] = False
+    simulate_shorts: bool = False
+    stop_to_liquidation_buffer: float = Field(0.5, gt=0, le=1)
+    ruin_floor: float = Field(0.10, gt=0, lt=1)
+    ruin_horizon_bars: int = Field(120, ge=2, strict=True)
+    bootstrap_block_bars: int = Field(8, ge=1, strict=True)
+    bootstrap_samples: int = Field(199, ge=1, strict=True)
+    conservative: LeverageProfile = LeverageProfile(
+        max_leverage=2,
+        max_ruin=0.01,
+        max_drawdown=0.15,
+        allocation_pct=25,
+        reserve_pct=20,
+    )
+    balanced: LeverageProfile = LeverageProfile(
+        max_leverage=4,
+        max_ruin=0.05,
+        max_drawdown=0.30,
+        allocation_pct=50,
+        reserve_pct=10,
+    )
+    aggressive: LeverageProfile = LeverageProfile(
+        max_leverage=10,
+        max_ruin=0.20,
+        max_drawdown=0.60,
+        allocation_pct=100,
+        reserve_pct=0,
+    )
+
+    @model_validator(mode="after")
+    def _research_only(self):
+        if not self.leverage_simulation_enabled and (
+            self.max_simulated_leverage != 1 or self.simulate_shorts
+        ):
+            raise ValueError("enable leverage simulation explicitly")
+        if self.bootstrap_block_bars > self.ruin_horizon_bars:
+            raise ValueError("bootstrap block must fit the ruin horizon")
+        profiles = (self.conservative, self.balanced, self.aggressive)
+        for a, b in zip(profiles, profiles[1:], strict=False):
+            if (
+                a.max_leverage > b.max_leverage
+                or a.max_ruin > b.max_ruin
+                or a.max_drawdown > b.max_drawdown
+                or a.allocation_pct > b.allocation_pct
+                or a.reserve_pct < b.reserve_pct
+            ):
+                raise ValueError("leverage profiles must be nested")
+        return self
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -96,6 +236,7 @@ class Settings(BaseModel):
     risk: RiskDefaults = RiskDefaults()
     data: DataConfig = DataConfig()
     capital: CapitalConfig = CapitalConfig()
+    leverage: LeverageConfig = LeverageConfig()
 
     @model_validator(mode="after")
     def _execution_unavailable(self):

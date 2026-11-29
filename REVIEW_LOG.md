@@ -1,5 +1,74 @@
 # Review log
 
+## Phase 4C independent audit (Codex gpt-6.2-sol, medium, read-only): 1 critical, 5 high, 4 medium, 1 low
+Verdict from the audit: NOT yet a safe foundation for leverage simulation; fix cutoff, risk ledger, corporate-action accounting and validation gates first. Status: ALL 11 FINDINGS FIXED test-first by Codex in the combined Phase 4D task (Part A; 17 regression tests in tests/test_backtest_audit.py, each failed before the fix per Codex, pass now). Claude verification: 286 tests pass, ruff clean, three existing engine tests changed because they encoded audited behavior (forming bar now exposes its open only; ex-date dividend is a receivable; post-exit dividend attributed to the trade), reviewed and accepted. The audit fixes themselves are NOT re-audited by a second model. Findings are Codex-reported, reproduction relies on Codex's failing-before evidence.
+| ID | Status |
+|---|---|
+| C1 random-entry baseline mismatch | FIXED |
+| H1 cutoff/open-vs-close availability | FIXED |
+| H2 halt vs drawdown (risk marks, per-fill halt) | FIXED |
+| H3 corporate-action price basis, dividend receivable/attribution | FIXED (price basis declared; raw splits rejected/reconciled) |
+| H4 anomaly null (matched time-of-day/volatility), BY correction, underpowered flag | FIXED |
+| H5 frozen discovery + separate holdout | FIXED |
+| M1 net-stop sizing, target-ratio cost filter | FIXED |
+| M2 benchmark liquidation scheduling | FIXED |
+| M3 return clock/coverage, cluster bootstrap, endpoint sensitivity | FIXED |
+| M4 integer holding bars | FIXED |
+| L1 zero-fill infeasible, capital-efficiency definition | FIXED | Sandbox note: Codex had no writable temp dir, so 54 tmp-file tests could not run there (they pass in my environment).
+
+### Codex report (verbatim)
+
+## CRITICAL
+
+- **C1 — The random-entry gate can certify a strategy with no entry-timing edge.** In a replay where every bar opened and closed at $100 and touched the same $120 target, arbitrary entries produced 43 winning trades and a 129% test return. The 39 random trials all returned 0% because they used timed exits with brackets disabled. The resulting p-value of .025 passed every claim gate. Use the same entry eligibility, sizing, and exit policy for random and strategy entries. If the intended comparison is against timed exits, label it as a different policy comparison and keep it out of the entry-significance gate. [validation.py:187](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/validation.py:187) · [validation.py:234](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/validation.py:234) · [validation.py:476](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/validation.py:476)
+
+## HIGH
+
+- **H1 — A later close changes earlier portfolio history.** At a 16:00 UTC cutoff, a mixed equity and crypto replay omitted an equity fill at 15:30 because its hourly bar closed at 16:30. At 16:00 the cutoff run showed $100 cash and no position, while the full run showed $85 cash and $15 market value. This can also change other symbols’ sizing and risk decisions before the cutoff. Time-gate opens and closes separately. Make the known open available for execution while withholding the unfinished bar’s high, low, close, and volume. [engine.py:29](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:29) · [engine.py:277](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:277)
+
+- **H2 — The halt and reported drawdown disagree.** A fully invested account fell from $100 to $92 at the open and recovered by the close. The 5% halt latched, but reported drawdown was 0%. In a separate replay, the first buy’s costs crossed a 0.2% halt threshold and the engine still admitted a second buy in the same batch. This understates risk used in Calmar, the small-account study, and ruin reporting. Record risk marks separately from regular return observations and recheck the halt after each fill before accepting another entry. [engine.py:384](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:384) · [engine.py:441](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:441) · [metrics.py:80](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/metrics.py:80)
+
+- **H3 — Corporate-action accounting lacks a point-in-time share basis.** Applying a later 2-for-1 price rescaling to the same pre-action bars changed a $50 whole-share order from rejected to filled. On raw-price input, an economically flat $100-to-$50 split triggered a stop and booked a $7.50 loss. Separately, the existing intraday dividend test confirms that cash and equity gain $0.40 while the closed trade’s P&L stays unchanged. The engine also makes that credit spendable at the ex-date close. Require a versioned price basis, reconcile shares and brackets for raw splits, and track dividend entitlement, receivable, and payment so trade attribution and account P&L reconcile. [engine.py:241](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:241) · [engine.py:283](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:283) · [engine.py:322](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:322) · [engine.py:363](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:363) · [test_backtest_engine.py:216](/Users/victor/Projects/quant-ai/tests/test_backtest_engine.py:216)
+
+- **H4 — The anomaly null can mistake session effects for detector skill.** The circular shift preserves the ordered return sequence, but it shifts event times across hours and volatility regimes. In a synthetic hourly series, events selected randomly within one profitable hour returned 1.514% versus 1.511% for that hour overall. The unconditional shift still gave p=.011. Build a null that preserves relevant session and regime structure, calibrate it end to end with the detectors, and use a correction justified for the dependence across symbols, horizons, and opposite directions. Default resolution also limits power. With 2,250 hypotheses and 1,999 shifts, an isolated minimum p-value cannot clear BH at q=.10. [anomaly_validation.py:32](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/anomaly_validation.py:32) · [anomaly_validation.py:274](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/anomaly_validation.py:274) · [anomaly_validation.py:308](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/anomaly_validation.py:308)
+
+- **H5 — The anomaly “out-of-sample” half participates in the discovery test.** An injected-effect replay earned `candidate evidence` with 73 pooled events and a single positive second-half event. That event also contributed to the p-value, and first-half labels can cross the midpoint. Freeze the discovery family and selection on the first half, purge labels that cross the boundary, and require a separately tested and adequately sampled holdout. [anomaly_validation.py:265](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/anomaly_validation.py:265) · [anomaly_validation.py:299](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/anomaly_validation.py:299) · [anomaly_validation.py:317](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/anomaly_validation.py:317)
+
+## MEDIUM
+
+- **M1 — Sizing understates stop loss and the cost filter understates target friction.** With 1% risk on $100, a $100 entry and $90 stop, and 1% crossing per side, the engine reported $1 initial risk and lost $1.19 at the stop without a gap. Another trade passed the 25% cost-to-reward filter and paid 25.3% of gross target reward in costs. Size from modeled net stop loss, use the same basis for R multiples, and apply the reward threshold using the actual target price ratio. Report gap risk separately. [engine.py:158](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:158) · [engine.py:178](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:178) · [engine.py:482](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:482)
+
+- **M2 — Buy-and-hold can miss its scheduled liquidation.** For an hourly benchmark ending 30 minutes into its final source bar, the scheduler chose that bar’s open as the exit. The engine subsequently removed the bar and returned one buy, a pending sell, and no exit costs. Schedule against the execution events available under the same cutoff policy and report when no aligned round trip is possible. [validation.py:165](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/validation.py:165)
+
+- **M3 — Return periods and bootstrap blocks overstate what the sample establishes.** A four-hour crypto fixture with one missing bar produced three observations at the unchanged hourly annualization factor. The trade bootstrap groups by trade sequence, which can break up simultaneous portfolio outcomes. Its non-circular blocks also gave a resample mean of $3.36 for a ten-trade vector with a $10 sample mean and its sole gain at the first endpoint. Use an explicit return clock with coverage checks, resample portfolio-time clusters, and check endpoint sensitivity before using expectancy intervals as a claim gate. Fixed-length blocks provide a count of blocks, with independence still an assumption. [metrics.py:54](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/metrics.py:54) · [metrics.py:76](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/metrics.py:76) · [validation.py:43](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/validation.py:43) · [validation.py:96](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/validation.py:96)
+
+- **M4 — Invalid holding periods can disable the time stop.** The Python API accepted `max_holding_bars=float("nan")` and left the position open without issuing a timed exit. Require a positive integer at the engine and validation boundaries. [engine.py:232](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:232) · [engine.py:405](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/engine.py:405)
+
+## LOW
+
+- **L1 — Small-account outputs can make an infeasible size look efficient.** A $5 whole-share request in a $25 account had zero fills and was marked Pareto-efficient alongside cash. In a separate check, adding four idle bars tripled reported capital efficiency from 0.40 to 1.20 with the same $3 profit and the same trade. Mark zero-fill configurations as untested or infeasible as appropriate. Name the ratio as profit per average committed dollar over the replay window and compare it over matched durations. [smallaccount.py:11](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/smallaccount.py:11) · [smallaccount.py:106](/Users/victor/Projects/quant-ai/src/quant_ai/backtest/smallaccount.py:106)
+
+## Areas checked and found sound
+
+- Independent prefix recomputation matched the full-run features and regime tags at six cutoffs for all three strategies. The supplied tests covered next-open signal and time exits, absolute brackets, stop-first ambiguity, entry-bar exits, and prior-bar participation.
+- Fill-level spread, slippage, and fees reconciled to the ledger in the tested cases. Fractional and whole-share sizing, minimum-order rejection, and fixed exit-commission reserves passed the scoped tests. No broker execution or secret handling path was found in scope.
+- Fixed-grid train selection stayed invariant to test-period mutations. BH rank arithmetic, within-hypothesis window spacing, artefact separation, deterministic block sampling, and the conditional interpretation of the ruin estimate held.
+- Ruff passed. The 47 backtest tests that needed no writable fixtures passed, and all four CLI commands produced parseable JSON against the committed cache. The full offline suite reported 195 passes, 2 deselections, and 54 setup errors because the sandbox provided no writable temporary directory.
+
+## Phase 4D design constraints
+
+- Define per-instrument execution and accounting rules for spot, daily-reset ETFs, margin, and perpetuals. Keep 1× as the default and live execution unreachable from simulation settings.
+- Track free cash, collateral, debt, marked P&L, receivables, and liabilities separately. Accrue funding and borrow charges at their effective timestamps and reconcile gross P&L, costs, and net equity at every event.
+- Evaluate maintenance and liquidation at opens and adverse intrabar marks before crediting favorable moves. Require a stop-to-liquidation buffer after fees and slippage. Record gap losses beyond collateral and fail closed when required marks or rates are missing.
+- Select size and leverage jointly inside training windows, then compare the frozen selection with 1× on matched untouched paths. Include liquidation count, funding drag, elapsed-time drawdown, and an explicit ruin horizon in the comparison.
+
+**Verdict — No. Fix the cutoff, risk ledger, corporate-action accounting, and validation gates before using Phase 4C results as the foundation for leverage simulation.**
+
+Codex session ID: 01a2289a-738c-7b81-928d-42d005d6e8e4
+Resume in Codex: codex resume 01a2289a-738c-7b81-928d-42d005d6e8e4
+
+---
+
 ## Phase 4C verification (Codex implementation, Claude verification)
 - Implementation: one Codex task (gpt-6.2-sol, medium). NOT independently reviewed by a second model; an independent Codex audit of `backtest/` is recommended before any performance claim is relied on.
 - Claude verification: 249 tests pass (198 preserved with no edits to existing tests, 51 new), Ruff + format clean, CLI run on real cached data (all 4 subcommands), determinism confirmed (identical JSON on re-run), one real SPY trade hand-checked against raw cached bars (signal prev close 669.22 -> fill at next open 669.99 + 1.5 bps = 670.09; $15.00 notional), leverage/shorts rejected at construction, no network/broker/LLM imports in `backtest/` (test + grep).

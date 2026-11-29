@@ -1,8 +1,8 @@
-"""Offline conditional-return tests with a circular block permutation null."""
+"""Offline conditional-return tests with session- and regime-matched nulls."""
 
 from collections import defaultdict
 from dataclasses import dataclass
-from math import isfinite
+from math import comb, isfinite
 
 import numpy as np
 import pandas as pd
@@ -11,7 +11,7 @@ from quant_ai.anomaly.base import AnomalyEvent, QualityGate, SeriesContext, asse
 from quant_ai.anomaly.engine import default_detectors, justify
 from quant_ai.backtest import HISTORICAL, NO_CLAIM, SURVIVORSHIP, SYNTHETIC
 from quant_ai.backtest.costs import AssetCosts, CostModel
-from quant_ai.backtest.engine import MarketSeries
+from quant_ai.backtest.engine import MarketSeries, validate_holding_bars
 from quant_ai.data.calendar import NY, bar_end_times
 from quant_ai.data.models import Timeframe
 from quant_ai.data.validation import validate_ohlcv
@@ -52,6 +52,58 @@ def permutation_pvalue(values, indices, *, permutations=1999, seed=0) -> float:
     if not len(means):
         return 1.0
     return float((1 + np.count_nonzero(means >= observed - 1e-15)) / (1 + len(means)))
+
+
+def _strata(ctx, midpoint):
+    ts = ctx.df["ts"]
+    local = ts.dt.tz_convert(NY) if ctx.asset_class.is_us_session else ts
+    slot = local.dt.hour * 60 + local.dt.minute if ctx.timeframe is not Timeframe.D1 else np.zeros(len(ts))
+    # The prior completed ranges enter the match; the labelled return never enters its stratum.
+    width = ((ctx.df["high"] - ctx.df["low"]) / ctx.df["open"]).shift(1).rolling(24, min_periods=8).median()
+    first = width.iloc[:midpoint].dropna()
+    regime = np.searchsorted(first.quantile([1 / 3, 2 / 3]), width) if len(first) else np.zeros(len(ts))
+    return np.asarray(slot, dtype=int) * 3 + regime
+
+
+def matched_pvalue(values, indices, strata, horizon, *, permutations, seed):
+    """Reassign event slots within each stratum, rejecting intersecting label windows."""
+    if not indices:
+        return 1.0, 1.0
+    indices = np.asarray(indices)
+    valid = np.isfinite(values)
+    pools = {key: np.flatnonzero(valid & (strata == key)) for key in set(strata[indices])}
+    if any(len(pools[key]) <= np.count_nonzero(strata[indices] == key) for key in pools):
+        return 1.0, 1.0
+    rng = np.random.default_rng(seed)
+    observed = values[indices].mean()
+    accepted = extreme = 0
+    groups = {key: np.count_nonzero(strata[indices] == key) for key in pools}
+    support = 1
+    for key, n in groups.items():
+        support = min(permutations + 1, support * comb(len(pools[key]), n))
+    for _ in range(4 * permutations):
+        draw = np.sort(
+            np.concatenate([rng.choice(pools[key], n, replace=False) for key, n in groups.items()])
+        )
+        if np.any(np.diff(draw) < horizon):
+            continue
+        accepted += 1
+        extreme += values[draw].mean() >= observed - 1e-15
+        if accepted == permutations:
+            break
+    resolution = max(1 / (1 + accepted), 1 / support)
+    return max(resolution, (1 + extreme) / (1 + accepted)), resolution
+
+
+def _independent(outcomes, horizon):
+    accepted, prior_index, episodes = [], -horizon, set()
+    for outcome in sorted(outcomes, key=lambda item: item.entry_index):
+        source = outcome.event.source_bar_ts or outcome.event.bar_ts
+        if outcome.entry_index - prior_index >= horizon and source not in episodes:
+            accepted.append(outcome)
+            prior_index = outcome.entry_index
+            episodes.add(source)
+    return accepted
 
 
 @dataclass(frozen=True)
@@ -118,12 +170,19 @@ def validate_anomalies(
     horizons: tuple[int, ...] = (1, 3, 6, 12, 24),
     q: float = 0.10,
     min_events: int = 30,
-    permutations: int = 1999,
+    permutations: int | None = None,
+    min_holdout_events: int | None = None,
     seed: int = 0,
     position_usd: float = 15,
     as_of=None,
     label: str = SYNTHETIC,
 ) -> dict:
+    for count in (*horizons, min_events):
+        validate_holding_bars(count)
+    if permutations is not None:
+        validate_holding_bars(permutations)
+    min_holdout_events = min_events if min_holdout_events is None else min_holdout_events
+    validate_holding_bars(min_holdout_events)
     scanner = scanner or ScannerConfig()
     costs = costs or CostModel()
     if (
@@ -132,7 +191,6 @@ def validate_anomalies(
         or len(set(horizons)) != len(horizons)
         or not 0 < q < 1
         or min_events < 1
-        or permutations < 1
         or not isfinite(position_usd)
         or position_usd <= 0
         or label not in {SYNTHETIC, HISTORICAL}
@@ -177,23 +235,32 @@ def validate_anomalies(
             ends_by_key[tf, symbol] = ends
 
     rows = []
+    discoveries, holdouts = [], []
     observed_outcomes = defaultdict(list)
     artefacts = []
     unscored = []
-    for tf, contexts in sorted(by_timeframe.items()):
+    for tf in sorted({tf for tf, _ in markets}):
+        contexts = by_timeframe[tf]
+        chronology = sorted({at for ctx in contexts.values() for at in ctx.df["ts"]})
+        boundary = chronology[len(chronology) // 2] if chronology else None
+        midpoints = {symbol: int(ctx.df["ts"].searchsorted(boundary)) for symbol, ctx in contexts.items()}
+        strata = {symbol: _strata(ctx, midpoints[symbol]) for symbol, ctx in contexts.items()}
         observed = []
         planned = {}
-        for ctx in contexts.values():
+        for (_, symbol), market in markets.items():
+            if market.timeframe is not tf:
+                continue
             for detector in detectors:
-                planned[(detector.name, ctx.symbol)] = ctx.symbol
-                observed.extend(detector.detect(ctx))
+                planned[detector.name, symbol] = symbol
+                if symbol in contexts:
+                    observed.extend(detector.detect(contexts[symbol]))
         for detector in cross:
             observed.extend(detector.detect(contexts))
             for a, b in getattr(detector, "pairs", ()):
-                if a in contexts and b in contexts:
+                if (tf, a) in markets and (tf, b) in markets:
                     planned[detector.name, f"{a}~{b}"] = a
             for a, b in getattr(detector, "benchmarks", {}).items():
-                if a in contexts and b in contexts and a != b:
+                if (tf, a) in markets and (tf, b) in markets and a != b:
                     planned[detector.name, a] = a
 
         labels = {
@@ -263,23 +330,30 @@ def validate_anomalies(
                 for name, direction in names.items():
                     key = (detector, symbol, tf, h, name)
                     outcomes = observed_outcomes.pop(key, [])
-                    independent, prior_index, episodes = [], -h, set()
-                    for outcome in outcomes:
-                        source = outcome.event.source_bar_ts or outcome.event.bar_ts
-                        if outcome.entry_index - prior_index < h or source in episodes:
-                            continue
-                        independent.append(outcome)
-                        prior_index = outcome.entry_index
-                        episodes.add(source)
-                    baseline, _ = labels[primary, h, direction]
-                    indices = [o.entry_index for o in independent]
-                    midpoint = len(baseline) // 2
-                    oos = [o.net_return for o in independent if o.entry_index >= midpoint]
-                    mean_gross = (
-                        float(np.mean([o.gross_return for o in independent])) if independent else None
+                    baseline, _ = labels.get((primary, h, direction), (np.array([]), None))
+                    midpoint = midpoints.get(primary, 0)
+                    discovery = _independent(
+                        (
+                            o
+                            for o in outcomes
+                            if o.entry_index + h <= midpoint and o.event.known_at < boundary
+                        ),
+                        h,
                     )
-                    mean_net = float(np.mean([o.net_return for o in independent])) if independent else None
-                    viable = baseline[np.isfinite(baseline)]
+                    holdout = _independent(
+                        (o for o in outcomes if o.entry_index >= midpoint and o.event.known_at >= boundary), h
+                    )
+                    independent = discovery + holdout
+                    oos = [o.net_return for o in holdout]
+                    mean_gross = float(np.mean([o.gross_return for o in discovery])) if discovery else None
+                    mean_net = float(np.mean([o.net_return for o in discovery])) if discovery else None
+                    viable = baseline[:midpoint][np.isfinite(baseline[:midpoint])]
+                    first, second = baseline.copy(), baseline.copy()
+                    first[max(0, midpoint - h + 1) :] = np.nan
+                    second[:midpoint] = np.nan
+                    matching = strata.get(primary)
+                    discoveries.append((first, [o.entry_index for o in discovery], matching, h))
+                    holdouts.append((second, [o.entry_index for o in holdout], matching, h))
                     rows.append(
                         {
                             "detector": detector,
@@ -290,35 +364,67 @@ def validate_anomalies(
                             "short_research_only": direction < 0,
                             "n_independent": len(independent),
                             "n_eligible": len(outcomes),
+                            "n_discovery": len(discovery),
+                            "holdout_boundary": boundary,
                             "n_out_of_sample": len(oos),
                             "n_unconditional_overlapping": len(viable),
                             "mean_gross": mean_gross,
                             "mean_net": mean_net,
                             "unconditional_mean_gross": float(viable.mean()) if len(viable) else None,
                             "out_of_sample_mean_net": float(np.mean(oos)) if oos else None,
-                            "p_value": permutation_pvalue(
-                                baseline, indices, permutations=permutations, seed=seed
-                            )
-                            if len(independent) >= min_events
-                            else 1.0,
                             "independent_outcomes": [o.report() for o in independent],
                         }
                     )
 
-    adjusted = benjamini_hochberg([row["p_value"] for row in rows])
-    for row, adj in zip(rows, adjusted, strict=True):
+    harmonic = sum(1 / i for i in range(1, len(rows) + 1))
+    required = int(np.ceil(len(rows) * harmonic / q)) - 1 if rows else 0
+    permutations = max(1999, required) if permutations is None else permutations
+    min_p = 1 / (1 + permutations)
+    for row, discovery in zip(rows, discoveries, strict=True):
+        if row["n_discovery"] >= min_events:
+            values, indices, matching, horizon = discovery
+            p, resolution = matched_pvalue(
+                values, indices, matching, horizon, permutations=permutations, seed=seed
+            )
+        else:
+            p, resolution = 1.0, min_p
+        row.update(p_value=p, minimum_achievable_p=resolution)
+    raw_p = [row["p_value"] for row in rows]
+    adjusted = benjamini_hochberg(raw_p)
+    by = benjamini_hochberg(np.minimum(1, np.asarray(raw_p) * harmonic))
+    underpowered = min_p * len(rows) * harmonic > q
+    selected = [
+        row["n_discovery"] >= min_events and adj <= q and (row["mean_net"] or 0) > 0
+        for row, adj in zip(rows, by, strict=True)
+    ]
+    holdout_alpha = q / max(1, sum(selected))
+    for row, adj, by_adj, chosen, holdout in zip(rows, adjusted, by, selected, holdouts, strict=True):
         reasons = []
-        if row["n_independent"] < min_events:
-            reasons.append("insufficient independent events")
-        if adj > q:
-            reasons.append("BH threshold unmet")
+        if row["n_discovery"] < min_events:
+            reasons.append("insufficient discovery events")
+        if by_adj > q:
+            reasons.append("BY threshold unmet")
         if (row["mean_net"] or 0) <= 0:
-            reasons.append("no positive mean net return")
-        if (row["out_of_sample_mean_net"] or 0) <= 0:
-            reasons.append("no positive net return in chronological second half")
+            reasons.append("no positive discovery mean net return")
+        if row["n_out_of_sample"] < min_holdout_events:
+            reasons.append("insufficient holdout events")
+        holdout_p = None
+        if chosen and row["n_out_of_sample"] >= min_holdout_events:
+            values, indices, matching, horizon = holdout
+            holdout_p, holdout_resolution = matched_pvalue(
+                values, [int(i) for i in indices], matching, horizon, permutations=permutations, seed=seed + 1
+            )
+            row["holdout_minimum_achievable_p"] = holdout_resolution
+            if holdout_p > holdout_alpha or (row["out_of_sample_mean_net"] or 0) <= 0:
+                reasons.append("holdout evidence threshold unmet")
         row.update(
             bh_adjusted=float(adj),
             bh_significant=bool(adj <= q),
+            by_adjusted=float(by_adj),
+            by_significant=bool(by_adj <= q),
+            underpowered=bool(row["minimum_achievable_p"] * len(rows) * harmonic > q),
+            holdout_p_value=holdout_p,
+            discovery_selected=bool(chosen),
             bonferroni=min(1.0, row["p_value"] * len(rows)),
             verdict="rejected: " + "; ".join(reasons) if reasons else "candidate evidence",
         )
@@ -332,8 +438,13 @@ def validate_anomalies(
         "seed": seed,
         "permutations": permutations,
         "min_events": min_events,
-        "multiple_testing": "BH across the configured validation family; uncontrolled in the live scanner",
-        "null": "stationary circular shifts of unconditional same-series gross returns",
+        "minimum_achievable_p": min_p,
+        "resamples_for_isolated_by_hit": required,
+        "underpowered": bool(underpowered),
+        "holdout_alpha": holdout_alpha,
+        "min_holdout_events": min_holdout_events,
+        "multiple_testing": "BY discovery; BH diagnostic; Bonferroni for selected holdout hypotheses",
+        "null": "non-overlapping same-series controls matched on session slot and prior volatility tercile",
         "hypotheses": rows,
         "artefacts": artefacts,
         "unscored": unscored,

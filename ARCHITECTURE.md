@@ -65,15 +65,17 @@ Every sizing, cost, ranking and validation component must work for a $100 accoun
 
 ## Phase 4C offline validation
 
-The backtester reads completed bars from a read-only cache. The latest available closed
-snapshot is the default and `--as-of` cuts visibility at bar end. Each strategy computes its
-causal features once per series per replay. At a shared timestamp the portfolio processes
-closes, then gap and previously signalled exits, then entries in symbol order. Intrabar
-fills are booked at the bar close since their exact timestamp is unobserved. Ambiguous
-stop/target touches resolve to the stop. The final ledger marks any open position and
-reports pending orders without adding an end-of-data fill.
+Signals use completed bars. At an explicit cutoff, source opens strictly before the
+cutoff can execute and closes at or before it can supply features. A forming bar supplies
+its timestamp and open. At a shared timestamp the portfolio processes closes, then gap
+and previously signalled exits, then entries in symbol order. Intrabar fills carry the
+bar-close timestamp. Stops resolve ambiguous bracket touches. The event ledger retains
+open, adverse and post-fill marks for drawdown and the halt, and the return clock uses
+completed closes. The final report values open positions and reports pending orders.
 
-The default position request is $15. The entry caps apply before funding the trade,
+The default position request is $15. Risk-based sizing budgets modeled net stop loss,
+including trading costs. The report tracks stop-gap excess separately. The entry caps
+apply before funding the trade,
 with cash reserved for both commissions and the configured reserve. Drawdown halts latch
 for the replay. The daily trade limit uses one New York calendar date across the portfolio.
 Entry participation uses the prior completed bar's close times volume as a liquidity proxy
@@ -89,17 +91,30 @@ The default sensitivity grid varies only stop ATR by ±10%. Training selects by 
 return. The chronological test alone feeds the claim gates, and separate anchored or rolling
 walk-forward windows report stitched net equity across flat-account boundaries. Guard peaks
 restart at each walk-forward segment. The buy-and-hold benchmark pays entry and exit costs
-using the first eligible and last observed opens of the segment. Random-entry comparisons
-match feasible symbol and holding-bar counts and report their empirical rank.
+using the first eligible and last observed opens of the segment. Random-entry trials shuffle eligible signal timing with each symbol’s signal count fixed.
+They retain the selected strategy’s cost, sizing, bracket and exit policies.
 
-Ratios require the minimum closed-trade count and a minimum number of disjoint period blocks.
-Blocks approximate independence. Mixed equity and crypto portfolios use UTC daily returns for
-annualized ratios and retain the full marked ledger for drawdown. Monte Carlo intervals
-describe moving-block resamples of the observed history. The ruin estimate is the share of
+Ratios require the minimum closed-trade count, complete return-clock coverage and a minimum
+number of disjoint period blocks. Mixed equity and crypto portfolios use UTC daily returns.
+Geometric annualisation uses the expected period count, including missing interior bars.
+Expectancy resampling groups simultaneous exits by portfolio clock period and checks
+sensitivity to the treatment of endpoints. Block independence is an assumption. The ruin estimate is the share of
 resampled paths crossing an equity threshold. Its interval describes simulation uncertainty
 conditional on the sample and block model. The claim also requires positive test-period
 return, a strictly positive expected-value bootstrap interval, a random-entry p-value at
 most 0.10, and no single trade or period above half of net profit.
 
-## Leverage research (permanent requirement, Phase 4D)
-Leverage is a configurable research/simulation feature (1x-10x, instrument-restricted), never assumed profitable, never live until backtests, paper trading, broker verification and explicit approval. Phase 4C engine is unleveraged (leverage/shorts rejected at construction). Full requirement: docs/LEVERAGE_RESEARCH.md.
+## Phase 4D leverage research
+
+The opening, bracket, closing and fill paths are shared with the 1x replay. A leverage
+research configuration enables instrument-restricted simulations. Leveraged positions
+account for collateral, borrowing, carrying charges, marked P&L, receivables and liabilities.
+The liquidation model checks the adverse range before the favorable range. Open gaps fill
+at the open and may create shortfalls beyond collateral. The separate gap stress applies
+5%, 10% and 20% adverse shocks to in-position marks.
+
+The optimiser selects on chronological training windows. A frozen choice is paired with the
+same strategy at 1x on the same dates, collateral request and profile. ETF scenarios derive
+daily-reset marks from the underlying and use its original strategy signals. The report
+includes cash and separate eligible underlying universes for margin, perpetual and ETF
+scenarios. See [Leverage research](docs/LEVERAGE_RESEARCH.md).

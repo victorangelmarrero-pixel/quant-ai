@@ -11,11 +11,15 @@ from quant_ai.config import CapitalConfig
 def pareto_efficient(rows: list[dict]) -> list[bool]:
     """Maximize net return and minimize drawdown and committed capital."""
     vectors = [(-row["net_return"], row["max_drawdown"], row["average_capital_committed"]) for row in rows]
+    eligible = [row.get("feasibility") in {None, "filled", "cash"} for row in rows]
     return [
-        not any(
-            other != vector and all(x <= y for x, y in zip(other, vector, strict=True)) for other in vectors
+        feasible
+        and not any(
+            other != vector and all(x <= y for x, y in zip(other, vector, strict=True))
+            for other, other_feasible in zip(vectors, eligible, strict=True)
+            if other_feasible
         )
-        for vector in vectors
+        for vector, feasible in zip(vectors, eligible, strict=True)
     ]
 
 
@@ -35,7 +39,7 @@ def small_account_study(
         raise ValueError("ruin_threshold must be a fraction of starting equity between zero and one")
     if as_of is not None and as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
-    markets = [market.snapshot(as_of) for market in series]
+    markets = series
     rows, span = [], {}
     for amount in capital.account_sizes_usd:
         settings = capital.model_copy(update={"starting_capital_usd": amount})
@@ -44,6 +48,7 @@ def small_account_study(
                 "account_usd": amount,
                 "position_usd": None,
                 "baseline": "cash/no trade",
+                "feasibility": "cash",
                 "net_profit_usd": 0.0,
                 "net_return": 0.0,
                 "max_drawdown": 0.0,
@@ -63,7 +68,7 @@ def small_account_study(
         )
         for size in (position_usd,) if position_usd is not None else capital.position_sizes_usd:
             result = run_backtest(
-                markets, strategy, capital=settings, position_usd=size, label=label, **options
+                markets, strategy, capital=settings, position_usd=size, label=label, as_of=as_of, **options
             )
             span = result.span
             metrics = summarize(result)
@@ -98,6 +103,7 @@ def small_account_study(
                         "rejections": dict(rejected),
                     }
                 )
+            buys = sum(fill.side == "buy" for fill in result.fills)
             rows.append(
                 {
                     "account_usd": amount,
@@ -106,7 +112,8 @@ def small_account_study(
                     "net_profit_usd": metrics["net_profit_usd"],
                     "net_return": metrics["net_return"],
                     "max_drawdown": metrics["max_drawdown"],
-                    "trades_taken": sum(fill.side == "buy" for fill in result.fills),
+                    "trades_taken": buys,
+                    "feasibility": "filled" if buys else "infeasible" if result.rejections else "untested",
                     "trades_closed": metrics["trade_count"],
                     "trades_rejected": sum(result.rejections.values()),
                     "rejections": dict(result.rejections),
@@ -116,7 +123,7 @@ def small_account_study(
                     "capital_efficiency": metrics["net_profit_usd"] / committed if committed else None,
                     "idle_cash_pct": metrics["idle_cash_pct"],
                     "halted": result.halted,
-                    "ruin": any(row.equity <= amount * ruin_threshold for row in result.ledger),
+                    "ruin": any(row.equity <= amount * ruin_threshold for row in result.risk_marks),
                     "insufficient_sample": metrics["insufficient_sample"],
                     "accessibility": access,
                 }
@@ -130,5 +137,6 @@ def small_account_study(
         "data": span,
         "fractional_note": "ASSUMPTION pending Phase 7 broker verification",
         "ruin_equity_fraction": ruin_threshold,
+        "capital_efficiency_definition": "net profit per average committed dollar over matched windows",
         "rows": rows,
     }

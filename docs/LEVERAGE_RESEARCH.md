@@ -1,6 +1,6 @@
 # Leverage: configurable research and simulation feature (permanent requirement)
 
-Status: REQUIREMENT, not implemented. Planned as Phase 4D, after the Phase 4C backtesting engine is validated.
+Status: Phase 4D research implementation. The cached path supports mechanics checks and descriptive scenarios.
 Supersedes the earlier "leverage permanently excluded" wording. Leverage is supported for RESEARCH and SIMULATION only.
 
 ## Hard safety boundary (unchanged)
@@ -14,10 +14,52 @@ Supersedes the earlier "leverage permanently excluded" wording. Leverage is supp
 3. **Costs:** fees, spread, slippage, funding paid/received per funding interval, borrow/financing where applicable; all configurable assumptions until verified.
 4. **Joint optimisation:** choose position size and leverage together under constraints (max loss per trade as % of equity, liquidation buffer, cash reserve, drawdown halt, ruin threshold). The objective is risk-adjusted net expectancy or capital efficiency subject to the constraints, never "maximise leverage".
 5. **Comparison harness:** identical signals and market path replayed at 1x..10x (and unleveraged cash baseline); report net expectancy, max drawdown, probability of ruin (block bootstrap, explicit assumptions), liquidation count, funding drag, capital efficiency (net profit per capital committed/collateral), and out-of-sample results.
-6. **Rejection gate:** leverage above 1x is rejected unless, out of sample and net of all costs, it improves risk-adjusted performance (e.g. Calmar/Sortino and ruin probability not worse, bootstrap CI supports the improvement) versus the unleveraged version of the same strategy; otherwise `REJECTED: leverage adds risk without evidence of improved risk-adjusted performance`.
+6. **Rejection gate:** leverage above 1x requires adequate holdout samples, a positive paired interval, and Calmar, Sortino and resampled ruin at least as favorable as 1x. Otherwise the report says `REJECTED: leverage adds risk without sufficient out-of-sample risk-adjusted evidence`.
 
 ## Broker facts to verify in Phase 7 (UNVERIFIED, do not assume)
 Robinhood perpetual futures and other leveraged products: whether they exist and are offered; Puerto Rico eligibility; account types; minimum collateral and order sizes; leverage limits; funding and fee schedules; official API/MCP availability for local software; leveraged-ETF eligibility. Use only official interfaces and documentation.
 
-## Configuration direction
-Replace the boolean `leverage_enabled=False` constraint with: `leverage_simulation_enabled` (research flag), `max_simulated_leverage` (1-10), per-instrument rule table, and an independent `live_leverage_allowed=False` that stays rejected at construction.
+## Running the offline study
+
+```bash
+python -m quant_ai.backtest leverage --symbols SPY BTC/USD --timeframe 1d --profile all --instrument-type all
+python -m quant_ai.backtest leverage --symbols BTC/USD --timeframe 1h --instrument-type perp --funding-bps 5 --json
+```
+
+The leverage subcommand opts into the research grid. The Python API defaults to 1x and
+requires `leverage_simulation_enabled=True` for higher multiples. The independently
+configured `live_leverage_allowed` field only accepts `False`. `--position-usd` accepts a
+space- or comma-separated grid of collateral requests. The balanced profile uses a 50%
+position cap and 10% reserve. The aggressive profile searches requests through $100 with
+multipliers through 10x where permitted. Costs and available cash can reduce actual fills.
+
+### Accounting assumptions
+
+- The margin model applies interest on borrowed entry notional using elapsed time and an
+  ACT/365 convention. Perpetuals apply scenario funding at UTC interval boundaries using
+  the available underlying mark. All simulated fills use taker fees. The rule table records
+  maker fees for review.
+- The liquidation threshold uses maintenance on entry notional. The threshold includes
+  accrued financing and estimated closing friction. Open gaps can exceed collateral.
+  The model records shortfall, debits available cash, and reports any excess written off
+  at the cash floor. OHLC extremes cannot establish which order actually filled first.
+- Synthetic ETF marks compound each daily underlying close-to-close return with the
+  configured multiple, expense ratio and financing drag. Intraday extremes and opens use
+  the same day’s reset. The first day starts at the first available underlying open. An
+  exhausted synthetic NAV makes that replay unavailable.
+
+### Statistical limits
+
+- Training scores positive net expectancy against the larger of drawdown and period tail
+  loss. The report states the number of configurations searched. Validation and test
+  compare only the frozen choice against 1x. Paired intervals use common return blocks
+  and adjust the tail level for the declared profile and instrument comparisons.
+- Conditional ruin resamples synchronized OHLC-ratio blocks, reconstructs gap and intrabar
+  paths, and reruns the strategy. This assumes exchangeable blocks and omits dividend
+  cash flows from resampled paths. It reports the explicit bar horizon, ruin floor,
+  number of draws and terminal P&L tail loss. Thin or unaligned samples leave the estimate
+  unavailable. The estimate describes those resamples and carries no future-probability
+  interpretation.
+- The funding sensitivity grid reports hypothetical −5, 0, +1, +5 and +10 bps per
+  effective interval. It stays outside the holdout evidence gate. Gap shocks likewise
+  remain separate from the historical-path metrics.
