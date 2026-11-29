@@ -152,7 +152,15 @@ def _path_inputs(markets, start, end):
 
 
 def ruin_bootstrap(
-    markets, strategy, *, config, seed=0, _portfolio_statistics=False, source_max_bars=None, **options
+    markets,
+    strategy,
+    *,
+    config,
+    seed=0,
+    _portfolio_statistics=False,
+    source_max_bars=None,
+    equity_floors=(),
+    **options,
 ):
     """Re-simulate exchangeable synchronized OHLC ratio blocks, including prior-close gaps."""
     market_frames = _path_inputs(markets, options.pop("trade_start", None), options.pop("as_of", None))
@@ -210,6 +218,7 @@ def ruin_bootstrap(
     )
     indices = (windows[:, :, None] + np.arange(block)).reshape(config.bootstrap_samples, -1)[:, :length]
     ruin, terminal, drawdowns, liquidations, filled = [], [], [], [], []
+    floor_hits = dict.fromkeys(equity_floors, 0)
     expected = options.get("_position_overrides", {})
     executed = {symbol: [] for symbol in expected}
     full_basket, matched_weights = [], []
@@ -236,6 +245,8 @@ def ruin_bootstrap(
             if "synthetic daily-reset ETF exhausted" not in str(error):
                 raise
             ruin.append(True)
+            for floor in floor_hits:
+                floor_hits[floor] += 1
             drawdowns.append(1.0)
             liquidations.append(False)
             filled.append(False)
@@ -246,6 +257,10 @@ def ruin_bootstrap(
             terminal.append(-options["capital"].starting_capital_usd if "capital" in options else -100)
             continue
         risk = result.risk_marks
+        if floor_hits:
+            low = min((mark.equity for mark in risk), default=result.starting_capital)
+            for floor in floor_hits:
+                floor_hits[floor] += low < floor
         if _portfolio_statistics:
             equity = np.array([result.starting_capital, *(mark.equity for mark in risk)])
             drawdowns.append(float((1 - equity / np.maximum.accumulate(equity)).max()))
@@ -280,6 +295,7 @@ def ruin_bootstrap(
             "samples": len(ruin),
             "status": "conditional resampling",
         }
+        | ({"strict_equity_floor_hits": floor_hits} if floor_hits else {})
         | (
             {
                 "max_drawdown_p95": float(np.quantile(drawdowns, 0.95)),

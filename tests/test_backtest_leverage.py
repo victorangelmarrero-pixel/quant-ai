@@ -133,13 +133,17 @@ def test_funding_amount_timestamp_and_ledger_identities():
 
 
 def test_margin_borrow_amount_includes_elapsed_weekend():
+    class NarrowStop(Scripted):
+        def compute(self, df):
+            return super().compute(df).assign(stop_dist=5.0)
+
     source = market([entry, (*flat[:4], 2), flat], AssetClass.EQUITY)
     rules = INSTRUMENT_RULES["margin"].model_copy(
         update={"borrow_rate_annual": 0.365, "liquidation_fee_bps": 0}
     )
     result = run_leveraged(
         [source],
-        Scripted(),
+        NarrowStop(),
         config=CONFIG,
         multiplier=2,
         instrument_type="margin",
@@ -188,6 +192,84 @@ def test_planned_margin_carry_covers_scheduled_exit_open(start, end, days):
     assert result.fills[-1].at == clock[2]
     assert result.trades[0].borrow == pytest.approx(20 * 0.12 * days / 365)
     assert planned == pytest.approx(result.trades[0].borrow)
+
+
+def test_margin_entry_rejected_when_scheduled_carry_consumes_reward():
+    class ThinTarget(Scripted):
+        def compute(self, df):
+            return super().compute(df).assign(stop_dist=5.0, tp_dist=0.1)
+
+    # Ten US sessions include a holiday closure. The $0.04 gross target on
+    # $40 notional is smaller than the scheduled borrow on the $20 debt.
+    source = market([entry] + [(100, 100.05, 99, 100, 0)] * 11, AssetClass.EQUITY)
+    clock = expected_bar_starts(
+        source.asset_class,
+        source.timeframe,
+        pd.Timestamp("2025-01-13", tz="UTC"),
+        pd.Timestamp("2025-02-05", tz="UTC"),
+    )[: len(source.bars)]
+    source = replace(source, bars=source.bars.assign(ts=clock))
+    options = dict(config=CONFIG, costs=COSTS, capital=CAP, position_usd=20, max_holding_bars=10)
+    baseline = run_leveraged([source], ThinTarget(), **options)
+    assert baseline.trades[0].exit_reason == "time_exit"
+    assert (
+        40
+        * planned_carry_fraction(
+            INSTRUMENT_RULES["margin"], 2, 1, source.asset_class, source.timeframe, clock[1], 10
+        )
+        > 0.04
+    )
+
+    financed = run_leveraged([source], ThinTarget(), multiplier=2, instrument_type="margin", **options)
+    assert not financed.fills
+    assert financed.rejections == {"edge_consumed_by_scheduled_carry": 1}
+
+
+def test_margin_stop_budget_records_planned_carry_and_keeps_charged_borrow():
+    class NarrowStop(Scripted):
+        def compute(self, df):
+            return super().compute(df).assign(stop_dist=5.0)
+
+    source = market([entry, flat, flat], AssetClass.EQUITY)
+    result = run_leveraged(
+        [source],
+        NarrowStop(),
+        config=CONFIG,
+        multiplier=2,
+        instrument_type="margin",
+        costs=COSTS,
+        capital=CAP,
+        risk_pct=2,
+        max_holding_bars=1,
+    )
+    trade = result.trades[0]
+    notional = result.fills[0].shares * 100
+    borrow_rate = 0.12 * 3 / 365 / 2
+    assert notional == pytest.approx(2 / (0.05 + borrow_rate))
+    assert trade.initial_risk == pytest.approx(2)
+    assert trade.borrow == pytest.approx(notional * borrow_rate)
+
+
+def test_margin_liquidation_buffer_includes_scheduled_carry_at_entry():
+    class NearBuffer(Scripted):
+        def compute(self, df):
+            return super().compute(df).assign(stop_dist=9.85)
+
+    result = run_leveraged(
+        [market([entry, flat, flat], AssetClass.EQUITY)],
+        NearBuffer(),
+        config=CONFIG,
+        multiplier=2,
+        instrument_type="margin",
+        costs=COSTS,
+        capital=CAP,
+        position_usd=20,
+        max_holding_bars=10,
+    )
+    # With entry-only financing the minimum stop is about $90.10. The
+    # scheduled carry moves that minimum above the proposed $90.15 stop.
+    assert not result.fills
+    assert result.rejections == {"stop_beyond_liquidation_buffer": 1}
 
 
 def test_daily_reset_known_answer_and_drag():

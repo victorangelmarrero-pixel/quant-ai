@@ -6,9 +6,13 @@ import pandas as pd
 import pytest
 from test_backtest_engine import Scripted, entry, flat, market
 
+from quant_ai.backtest import HYPOTHETICAL
 from quant_ai.data.models import AssetClass, Timeframe
 from quant_ai.research.account import (
     Configuration,
+    _benchmark_reports,
+    _grid_holdout,
+    _profile_paths,
     account_replay,
     configurations,
     period_distribution,
@@ -23,6 +27,11 @@ def test_grid_leverage_and_minimums():
     crypto = market([entry, flat])
     assert {row.multiplier for row in configurations(equity)} == {1, 2, 3}
     assert {row.multiplier for row in configurations(actual_etf)} == {1}
+    assert not any(row.instrument == "margin" for row in configurations(equity))
+    margin = [row for row in configurations(equity, hypothetical_margin=True) if row.instrument == "margin"]
+    assert {row.multiplier for row in margin} == {2}
+    assert Configuration(20, 100, "margin", 2).exposure == Configuration(40, 100, "spot", 1).exposure
+    assert Configuration(1, 100, "margin", 2).minimum_failure is not None
     assert {row.multiplier for row in configurations(crypto)} == set(range(1, 11))
     perp = [row for row in configurations(crypto) if row.instrument == "perp"]
     assert Configuration(100, 100, "perp", 10) in perp
@@ -47,7 +56,41 @@ def test_distribution_iso_week_and_drawdown():
     assert result["longest_drawdown_sessions"] == 1
 
 
+def test_block_bootstrap_cash_and_absorbing_loss():
+    dates = pd.bdate_range("2025-01-02", periods=20)
+    cash = period_distribution(pd.Series(100.0, index=dates), samples=19)
+    lost = period_distribution(pd.Series(0.0, index=dates), samples=19)
+    for horizon in ("1", "3"):
+        for threshold in ("20", "50", "80"):
+            assert cash["loss_first_passage"][horizon][threshold]["probability"] == 0.0
+            assert lost["loss_first_passage"][horizon][threshold]["probability"] == 1.0
+    assert lost["max_drawdown"] == 1.0
+    assert lost["longest_drawdown_sessions"] == 20
+
+
+def test_walk_forward_benchmark_excludes_purge_returns_from_daily_sample():
+    from quant_ai.data.calendar import expected_bar_starts
+
+    prices = [100] * 5 + [200] * 9
+    source = market([(p, p, p, p, 0) for p in prices], AssetClass.ETF, "SPY")
+    dates = expected_bar_starts(
+        source.asset_class,
+        source.timeframe,
+        pd.Timestamp("2025-01-02", tz="UTC"),
+        pd.Timestamp("2025-05-01", tz="UTC"),
+    )[: len(source.bars)]
+    prepared = PreparedSeries(replace(source, bars=source.bars.assign(ts=dates)))
+    plans = [{"window": (prepared.ends.iloc[a], prepared.ends.iloc[b])} for a, b in ((0, 4), (8, 13))]
+    result = _benchmark_reports(plans, {"SPY": prepared}, True)["walk_forward_oos"]["SPY_buy_and_hold"]
+    assert result["daily"]["count"] == 11
+    assert result["daily"]["best"] == pytest.approx(0)
+    assert 99.9 < result["ending_equity_usd"] < 100
+
+
 class ResearchScript(Scripted):
+    def compute(self, bars):
+        return super().compute(bars).assign(exit_short=False)
+
     def params_dict(self):
         return {}
 
@@ -71,6 +114,32 @@ def test_final_mutation_cannot_change_frozen_sizing():
     )
 
 
+def test_margin_equal_notional_comparison_is_feasible_or_explicitly_unavailable(monkeypatch):
+    from quant_ai.data.calendar import expected_bar_starts
+    from quant_ai.research import account
+
+    bars = [entry, (100, 121, 99, 105, 0), flat] * 45
+    source = market(bars, AssetClass.ETF, "SPY")
+    dates = expected_bar_starts(
+        source.asset_class,
+        source.timeframe,
+        pd.Timestamp("2025-01-02", tz="UTC"),
+        pd.Timestamp("2025-12-01", tz="UTC"),
+    )[: len(source.bars)]
+    source = replace(source, bars=source.bars.assign(ts=dates))
+    cell = Cell("swing", "ordinary", Timeframe.D1, {"SPY": PreparedSeries(source)}, (2,), False, True)
+    prepared = PreparedStrategy(ResearchScript(), cell.series)
+    monkeypatch.setattr(account, "_resimulate_grid_holdout", lambda *args: {"ruin_usd": {"20": None}})
+    grid = {"selected": None, "trials": [{"configuration": {"instrument": "margin", "multiplier": 2}}]}
+    concentrated, smaller = _grid_holdout(cell, prepared, 2, grid, 50)
+    assert concentrated["matched_one_x"]
+    assert concentrated["equal_initial_notional"]["target_notional_usd"] == 200
+    assert concentrated["equal_initial_notional"]["unleveraged"] is None
+    assert concentrated["equal_initial_notional"]["beats_equal_notional_one_x"] is None
+    assert smaller["equal_initial_notional"]["target_notional_usd"] == 40
+    assert smaller["equal_initial_notional"]["unleveraged"]["median_filled_notional_usd"] == 40
+
+
 def test_unvalidated_profile_stays_in_cash():
     cell = _synthetic_cell()
     strategy = PreparedStrategy(ResearchScript(), cell.series)
@@ -78,6 +147,42 @@ def test_unvalidated_profile_stays_in_cash():
     assert not result.fills
     assert "unvalidated_edge" in result.rejections
     assert all(row.equity == row.cash == 100 for row in result.risk_marks)
+
+
+def test_hypothetical_profile_trades_with_risk_gates_and_can_lose():
+    from quant_ai.data.calendar import expected_bar_starts
+
+    class LowVolatilityScript(ResearchScript):
+        def compute(self, bars):
+            return super().compute(bars).assign(atr=0.1)
+
+    path = [(100, 100.02, 99.98, 100, 0)] * 40
+    signal = (100, 100.02, 99.98, 100, 1)
+    exit_bar = (99.5, 99.52, 99.48, 99.5, 0)
+    source = market(path + [signal, path[0], path[0], exit_bar] + path[:6], AssetClass.ETF, "SPY")
+    dates = expected_bar_starts(
+        source.asset_class,
+        source.timeframe,
+        pd.Timestamp("2025-01-02", tz="UTC"),
+        pd.Timestamp("2025-05-01", tz="UTC"),
+    )[: len(source.bars)]
+    source = replace(source, bars=source.bars.assign(ts=dates))
+    cell = Cell("swing", "ordinary", Timeframe.D1, {"SPY": PreparedSeries(source)}, (2,), False, True)
+    prepared = PreparedStrategy(LowVolatilityScript(), cell.series)
+    plans = [
+        {
+            "window": (cell.times[39], cell.times[-1]),
+            "fit_end": cell.times[35],
+            "prepared": prepared,
+            "evidence": {},
+        }
+    ]
+    final = _profile_paths(cell, plans, "aggressive", True)["final_test"]
+    assert final["risk_gated"]["cash_only"]
+    for label in ("forced_participation_floor", "forced_participation_ceiling"):
+        assert final[label]["label"] == HYPOTHETICAL
+        assert final[label]["trades"] == 1, final[label]["allocation_by_window"][0]["reasons"]
+        assert final[label]["ending_equity_usd"] < 100
 
 
 def test_cli_reads_snapshot_without_network_or_writes(tmp_path, monkeypatch):

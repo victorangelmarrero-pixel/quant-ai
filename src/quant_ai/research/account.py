@@ -19,11 +19,19 @@ from quant_ai.backtest.engine import run_backtest
 from quant_ai.backtest.leverage import (
     expected_shortfall,
     leverage_metrics,
+    ruin_bootstrap,
     run_leveraged,
     supports_instrument,
 )
 from quant_ai.backtest.metrics import _longest, drawdown
-from quant_ai.backtest.optimizer import PROFILES, ResearchChoice, _choose, _paired_ci, leverage_gate
+from quant_ai.backtest.optimizer import (
+    PROFILES,
+    REJECT_LEVERAGE,
+    ResearchChoice,
+    _choose,
+    _paired_ci,
+    leverage_gate,
+)
 from quant_ai.backtest.smallaccount import pareto_efficient
 from quant_ai.backtest.validation import (
     _buy_hold,
@@ -43,10 +51,14 @@ from quant_ai.risk.engine import cost_identity
 
 POSITIONS = (1, 2, 5, 10, 15, 20, 25, 50, 75, 100)
 ALLOCATIONS = (1, 2, 5, 10, 20, 25, 33, 50, 75, 100)
+QUICK_POSITIONS = (1, 20, 100)
+QUICK_ALLOCATIONS = (1, 25, 100)
 ACTUAL_LEVERAGED_ETFS = frozenset({"TQQQ", "SQQQ", "SOXL", "SOXS", "UPRO", "SPXU"})
 RUIN_FLOORS = (20, 5)
-RANDOM_TRIAL_BUDGET = 99
+RANDOM_TRIAL_BUDGET = 5999
 QUICK_DAILY_SESSIONS = 1000
+REPLAY_BOOTSTRAP_DRAWS = 49
+QUICK_REPLAY_BOOTSTRAP_DRAWS = 9
 LEVERAGE = LeverageConfig(leverage_simulation_enabled=True, max_simulated_leverage=10)
 BASE = protocol.CAPITAL.starting_capital_usd
 
@@ -82,8 +94,8 @@ def configurations(market, *, actual_fund=False, hypothetical_margin=False, quic
             for key in ("leveraged_etf", "margin", "perp")
             if (key != "margin" or hypothetical_margin) and supports_instrument(market, key)
         )
-    positions = (1, 20, 100) if quick else POSITIONS
-    allocations = (1, 25, 100) if quick else ALLOCATIONS
+    positions = QUICK_POSITIONS if quick else POSITIONS
+    allocations = QUICK_ALLOCATIONS if quick else ALLOCATIONS
     return [
         Configuration(position, allocation, key, multiple)
         for key in instruments
@@ -166,7 +178,9 @@ def period_distribution(path, *, initial=BASE, samples=protocol.SAMPLES, segment
     for years in (1, 3):
         lows, _ = _resampled_minima(daily, years * 252, samples, circular=starts)
         loss[str(years)] = {
-            str(pct): None if lows is None else _wilson(int(np.count_nonzero(lows <= 1 - pct / 100)), samples)
+            str(pct): None
+            if lows is None
+            else _wilson(int(np.count_nonzero(lows <= (100 - pct) / 100)), samples)
             for pct in (20, 50, 80)
         }
     return {
@@ -212,7 +226,7 @@ def _execution_options(cell, strategy, hold, start, end):
 
 def _return_path_risk(result, *, samples):
     if not result.risk_marks:
-        return {"samples": 0, "ruin": None, "liquidation_probability": None, "terminal_period_cvar_05": None}
+        return {"samples": 0, "ruin": None, "liquidation_probability": None, "underwater_sessions": 0}
     marks = pd.Series(
         [row.equity for row in result.risk_marks],
         index=pd.DatetimeIndex([row.at for row in result.risk_marks]),
@@ -239,6 +253,7 @@ def _return_path_risk(result, *, samples):
     return {
         "samples": samples if lows is not None else 0,
         "horizon_sessions": min(252, len(daily)),
+        "underwater_sessions": int(np.count_nonzero(drawdown(np.r_[result.starting_capital, daily]) > 1e-12)),
         "ruin": None
         if lows is None
         else {
@@ -274,6 +289,7 @@ def _grid_metrics(result, config, quick):
                 "calmar",
                 "sortino",
                 "average_capital_committed",
+                "capital_efficiency",
                 "borrow_drag_usd",
                 "funding_drag_usd",
                 "rejections",
@@ -282,6 +298,12 @@ def _grid_metrics(result, config, quick):
         "observed_ruin": minimum < 20 or bool(getattr(result, "ruin", False)),
         "resampled_ruin_fraction": risk["ruin"]["20"]["probability"] if risk["ruin"] is not None else None,
         "resampling": risk,
+        "underwater_sessions": risk["underwater_sessions"],
+        "gap_shortfall_usd": sum(
+            getattr(trade, "shortfall_beyond_collateral", 0)
+            for trade in result.trades
+            if trade.exit_reason in {"liquidation_gap", "stop_gap"}
+        ),
         "expectancy_bps": float(np.mean(trade_bps)) if trade_bps else None,
         "trade_cvar_05_usd": expected_shortfall([trade.net_pnl for trade in result.trades]),
         "cost_to_edge": charges / gross if gross > 0 else None,
@@ -298,13 +320,16 @@ def _grid_metrics(result, config, quick):
     }
 
 
-def _grid_replay(cell, strategy, hold, start, end, config):
-    capital = protocol.CAPITAL.model_copy(
+def _grid_capital(config):
+    return protocol.CAPITAL.model_copy(
         update={
             "max_position_pct_of_equity": config.allocation_pct,
             "min_cash_reserve_pct": 0,
         }
     )
+
+
+def _grid_replay(cell, strategy, hold, start, end, config):
     options = _execution_options(cell, strategy, hold, start, end)
     if config.instrument == "leveraged_etf":
         # Cached feature prices belong to the underlying, not the derived ETF.
@@ -316,10 +341,45 @@ def _grid_replay(cell, strategy, hold, start, end, config):
         config=LEVERAGE,
         instrument_type=config.instrument,
         multiplier=config.multiplier,
-        capital=capital,
+        capital=_grid_capital(config),
         position_usd=config.position_usd,
         **options,
     )
+
+
+def _resimulate_grid_holdout(cell, strategy, hold, start, end, config):
+    shortest = min(
+        int(source.ends.searchsorted(end, side="right") - source.ends.searchsorted(start, side="right"))
+        for source in cell.series.values()
+    )
+    horizon = max(2, min(120, shortest - strategy.warmup_bars))
+    settings = LEVERAGE.model_copy(
+        update={
+            "bootstrap_block_bars": protocol.BLOCK,
+            "bootstrap_samples": QUICK_REPLAY_BOOTSTRAP_DRAWS if cell.quick else REPLAY_BOOTSTRAP_DRAWS,
+            "ruin_horizon_bars": horizon,
+        }
+    )
+    result = ruin_bootstrap(
+        cell.markets,
+        strategy.strategy,
+        config=settings,
+        seed=protocol.SEED,
+        capital=_grid_capital(config),
+        costs=protocol.COSTS,
+        instrument_type=config.instrument,
+        multiplier=config.multiplier,
+        position_usd=config.position_usd,
+        max_holding_bars=hold,
+        trade_start=start,
+        as_of=end,
+        equity_floors=RUIN_FLOORS,
+        _portfolio_statistics=True,
+    )
+    draws = result["samples"]
+    hits = result.get("strict_equity_floor_hits", {})
+    result["ruin_usd"] = {str(floor): _wilson(hits[floor], draws) if draws else None for floor in RUIN_FLOORS}
+    return result
 
 
 def _unavailable_yahoo_scenario(error):
@@ -403,7 +463,9 @@ def _strategy_fit(cell, train, validation):
     return selected, trained, validated, selection
 
 
-def _protocol_claim(cell, prepared, hold, actual, start, end, family_size, *, capital=None, position=None):
+def _protocol_claim(
+    cell, prepared, hold, actual, start, end, family_size, *, capital=None, position=None, options=None
+):
     """Evaluate the registered gates under an explicit budget for the matched null."""
     bootstrap, path = protocol._bootstrap(actual, cell.quick)
     metrics = protocol._result_metrics(actual)
@@ -420,10 +482,12 @@ def _protocol_claim(cell, prepared, hold, actual, start, end, family_size, *, ca
     # unbounded family-size-dependent null. Unresolved tests fail the gate.
     random = {"family_size": family_size, "adjusted_p_value": None, "matched_trials": 0}
     if not failures:
-        options = _execution_options(cell, prepared, hold, start, end)
+        options = (
+            dict(options) if options is not None else _execution_options(cell, prepared, hold, start, end)
+        )
         deadlines = options.pop("entry_cutoffs")
         for key in ("as_of", "trade_start", "_feature_cache"):
-            options.pop(key)
+            options.pop(key, None)
         options["position_usd"] = position if position is not None else protocol.POSITION
         target = ceil(family_size / protocol.ALPHA) - 1
         budget = min(target, RANDOM_TRIAL_BUDGET)
@@ -435,7 +499,7 @@ def _protocol_claim(cell, prepared, hold, actual, start, end, family_size, *, ca
             end,
             seed=protocol.SEED,
             trials=budget,
-            capital=capital or protocol.CAPITAL,
+            capital=capital,
             deadlines=deadlines,
             engine_options=options,
             minimum_trials=protocol.RANDOM_DESCRIPTIVE_TRIALS,
@@ -445,6 +509,10 @@ def _protocol_claim(cell, prepared, hold, actual, start, end, family_size, *, ca
             random["adjusted_p_value"] = min(1.0, family_size * random["p_value"])
         else:
             random["adjusted_p_value"] = None
+        if random.get("p_value_lower_bound") is not None:
+            random["adjusted_p_value_lower_bound"] = min(1.0, family_size * random["p_value_lower_bound"])
+        if budget < target:
+            failures.append("random-entry budget lacks family-adjusted resolution")
     verdict = claim_verdict(
         *gate_input, random["adjusted_p_value"], np.diff(path), min_trades=protocol.MIN_INDEPENDENT
     )
@@ -501,6 +569,7 @@ PORTFOLIO_SYMBOLS = ("SPY", "QQQ", "IWM", "DIA", "TLT", "GLD")
 ACCOUNT_STYLE = next(style for style in protocol.STYLES if style[0] == "swing")
 ACCOUNT_HOLD = ACCOUNT_STYLE[2][0]
 FORCED_EDGE_BPS = {"forced_participation_floor": 100, "forced_participation_ceiling": 500}
+FORCED_ALLOCATION_LOOKBACK = 10
 
 
 def _clock(start, end):
@@ -551,30 +620,38 @@ def _grid_holdout(cell, selected, hold, grid_report, family_size):
         if kind in {"margin", "perp"}:
             configs.append(Configuration(20 if multiple <= 5 else 10, 100, kind, multiple))
     written, results = [], {}
-    for candidate in configs:
-        for config in (
-            candidate,
-            replace(candidate, instrument="spot", multiplier=1),
-            Configuration(int(candidate.exposure), 100, "spot", 1),
-        ):
-            if config.exposure <= BASE and config not in results:
-                try:
-                    actual = _grid_replay(cell, selected, hold, start, end, config)
-                except ValueError as error:
-                    if not _unavailable_yahoo_scenario(error):
-                        raise
-                    results[config] = (None, {"reason": str(error), "feasibility": "unavailable"})
-                else:
-                    results[config] = (actual, _grid_metrics(actual, config, cell.quick))
-            elif config == candidate and config not in results:
-                actual = _grid_replay(cell, selected, hold, start, end, config)
-                results[config] = (actual, _grid_metrics(actual, config, cell.quick))
-        actual, metrics = results[candidate]
+    for candidate in dict.fromkeys(configs):
         match = replace(candidate, instrument="spot", multiplier=1)
+        comparisons = [candidate, match]
+        financed = candidate.instrument in {"margin", "perp"}
+        same_exposure = None
+        if financed and candidate.exposure <= BASE:
+            same_exposure = Configuration(int(candidate.exposure), 100, "spot", 1)
+            comparisons.append(same_exposure)
+        for config in dict.fromkeys(comparisons):
+            if config in results:
+                continue
+            if config.minimum_failure:
+                results[config] = (None, {"reason": config.minimum_failure, "feasibility": "below minimum"})
+                continue
+            try:
+                actual = _grid_replay(cell, selected, hold, start, end, config)
+            except ValueError as error:
+                if not _unavailable_yahoo_scenario(error):
+                    raise
+                results[config] = (None, {"reason": str(error), "feasibility": "unavailable"})
+                continue
+            metrics = _grid_metrics(actual, config, cell.quick)
+            resimulation = _resimulate_grid_holdout(cell, selected, hold, start, end, config)
+            metrics["ohlc_resimulation"] = resimulation
+            floor = resimulation["ruin_usd"]["20"]
+            metrics["resampled_ruin_fraction"] = floor["probability"] if floor else None
+            results[config] = (actual, metrics)
+        actual, metrics = results[candidate]
         baseline, one = results[match]
         pair = (
             _paired_ci(actual, baseline, block=protocol.BLOCK, seed=protocol.SEED, comparisons=family_size)
-            if actual is not None
+            if actual is not None and baseline is not None and candidate.multiplier > 1
             else None
         )
         gate = (
@@ -585,13 +662,36 @@ def _grid_holdout(cell, selected, hold, grid_report, family_size):
                 pair,
                 min_trades=protocol.MIN_INDEPENDENT,
             )
-            if actual is not None
+            if actual is not None and baseline is not None
             else None
         )
-        same_exposure = Configuration(int(candidate.exposure), 100, "spot", 1)
+        if gate and candidate.multiplier > 1 and 1999 * 0.025 / family_size < 1:
+            gate["failed_gates"].append("paired bootstrap lacks family-adjusted tail resolution")
+            gate["verdict"] = REJECT_LEVERAGE
+        claim = {"verdict": NO_CLAIM, "failed_gates": ["predeclared descriptive comparison"]}
+        if candidate == winner and actual is not None:
+            claim = _protocol_claim(
+                cell,
+                selected,
+                hold,
+                baseline,
+                start,
+                end,
+                family_size,
+                capital=_grid_capital(match),
+                position=match.position_usd,
+            )
+            if candidate.multiplier > 1:
+                claim["failed_gates"].extend(
+                    gate["failed_gates"] if gate else ["missing leverage comparison"]
+                )
+                if claim["failed_gates"]:
+                    claim["verdict"] = NO_CLAIM
+        same_metrics = results.get(same_exposure, (None, None))[1]
         written.append(
             {
                 "configuration": asdict(candidate),
+                "label": HYPOTHETICAL if candidate.multiplier > 1 else HISTORICAL,
                 "frozen_selection": candidate == winner,
                 "concentrated_downside_scenario": candidate.position_usd == candidate.allocation_pct == 100,
                 "start": start,
@@ -599,18 +699,25 @@ def _grid_holdout(cell, selected, hold, grid_report, family_size):
                 "metrics": metrics,
                 "matched_one_x": one,
                 "beats_matched_one_x": metrics["net_return"] > one["net_return"]
-                if actual is not None
+                if actual is not None and baseline is not None
                 else None,
                 "paired_ci_family_adjusted": pair,
                 "leverage_gate": gate,
+                "claim": claim,
                 "equal_initial_notional": {
                     "target_notional_usd": candidate.exposure,
-                    "unleveraged": results[same_exposure][1] if same_exposure in results else None,
+                    "unleveraged": same_metrics,
+                    "unavailable_reason": "initial exposure exceeds $100 cash"
+                    if candidate.exposure > BASE
+                    else None,
+                    "beats_equal_notional_one_x": metrics["net_return"] > same_metrics["net_return"]
+                    if actual is not None and same_metrics is not None and "net_return" in same_metrics
+                    else None,
                     "note": (
                         "Initial requested exposure before friction and fill caps. See realized notionals."
                     ),
                 }
-                if candidate.instrument in {"margin", "perp"}
+                if financed
                 else None,
             }
         )
@@ -618,6 +725,23 @@ def _grid_holdout(cell, selected, hold, grid_report, family_size):
 
 
 def _allocate_at_fit(cell, prepared, end, profile, evidence, assumed_bps):
+    if not assumed_bps:
+        return _allocate_at_close(cell, prepared, end, profile, evidence, assumed_bps)
+    close_index = cell.times.searchsorted(end, side="right")
+    closes = cell.times[max(0, close_index - FORCED_ALLOCATION_LOOKBACK) : close_index]
+    current = _allocate_at_close(cell, prepared, end, profile, evidence, assumed_bps)
+    if current["weights"]:
+        return current
+    for close in reversed(closes[:-1]):
+        if not any(source.ends.iloc[0] <= close for source in cell.series.values()):
+            continue
+        prior = _allocate_at_close(cell, prepared, close, profile, evidence, assumed_bps)
+        if prior["weights"]:
+            return prior | {"fit_close_rejections": current["reasons"]}
+    return current
+
+
+def _allocate_at_close(cell, prepared, end, profile, evidence, assumed_bps):
     from quant_ai.anomaly.base import QualityGate, bar_context
     from quant_ai.portfolio.allocator import Candidate, allocate
     from quant_ai.risk.correlation import completed_returns, correlate
@@ -716,7 +840,7 @@ def _allocate_at_fit(cell, prepared, end, profile, evidence, assumed_bps):
         for candidate in candidates
     ]
     plan = allocate(candidates, correlations, BASE, config, at=end, costs=protocol.COSTS)
-    return asdict(plan) | {"reasons": skipped | plan.reasons}
+    return asdict(plan) | {"reasons": skipped | plan.reasons, "sizing_as_of": end}
 
 
 @dataclass(frozen=True)
@@ -790,6 +914,7 @@ class _AllocationRisk:
                 weight = sleeve.allocation["weights"].get(symbol, 0)
                 proposal = proposal | {
                     "collateral_usd": min(proposal["collateral_usd"], weight * state.equity),
+                    "conflicts": int(proposal["conflicts"]),
                     "edge_evidence": edge,
                     "evidence_status": EvidenceStatus.VALIDATED if edge else EvidenceStatus.UNVALIDATED,
                     "assumed_edge_bps": sleeve.assumed_bps,
@@ -801,7 +926,7 @@ class _AllocationRisk:
         return self.engine.decide(proposal, state, at=at, **options)
 
 
-def _profile_paths(cell, plans, profile, quick):
+def _profile_paths(cell, plans, profile, quick, family_size=1):
     config = PortfolioConfig(profile=profile)
     outputs = {}
     for case, assumed in {"risk_gated": 0, **FORCED_EDGE_BPS}.items():
@@ -822,19 +947,37 @@ def _profile_paths(cell, plans, profile, quick):
             clock_segments = [_clock(s.start, s.end) for s in active]
             clock = clock_segments[0].append(clock_segments[1:])
             start, end = active[0].start, active[-1].end
+            risk = _AllocationRisk(RiskEngine(None, config=config, costs=protocol.COSTS), active)
+            options = {
+                "max_holding_bars": ACCOUNT_HOLD,
+                "costs": protocol.COSTS,
+                "label": HISTORICAL,
+                "risk_engine": risk,
+            }
             result = run_backtest(
                 cell.markets,
                 strategy,
                 position_usd=BASE,
-                max_holding_bars=ACCOUNT_HOLD,
                 trade_start=start,
                 as_of=end,
-                costs=protocol.COSTS,
-                label=HISTORICAL,
-                risk_engine=_AllocationRisk(RiskEngine(None, config=config, costs=protocol.COSTS), active),
+                **options,
             )
             path = _session_path(result, clock, BASE)
             metrics = protocol._result_metrics(result)
+            if assumed or scope != "final_test":
+                claim = {"verdict": NO_CLAIM, "failed_gates": ["descriptive account scenario"]}
+            else:
+                claim = _protocol_claim(
+                    cell,
+                    strategy,
+                    ACCOUNT_HOLD,
+                    result,
+                    start,
+                    end,
+                    family_size,
+                    position=BASE,
+                    options=options | {"entry_cutoffs": active[-1].deadlines},
+                )
             outputs.setdefault(scope, {})[case] = _path_report(
                 path, quick, list(map(len, clock_segments))
             ) | {
@@ -848,7 +991,7 @@ def _profile_paths(cell, plans, profile, quick):
                 "risk_mark_max_drawdown": metrics["max_drawdown"],
                 "cash_only": not result.fills,
                 "gross_assumed_edge_bps": assumed,
-                "claim": NO_CLAIM,
+                "claim": claim,
             }
     return outputs
 
@@ -859,13 +1002,18 @@ def _benchmark_reports(plans, daily_markets, quick):
         segments = [_clock(*plan["window"]) for plan in windows]
         start, end = windows[0]["window"][0], windows[-1]["window"][1]
         clock = segments[0].append(segments[1:])
+        continuous = _clock(start, end)
         amounts = list(map(len, segments))
         cash = pd.Series(BASE, index=clock)
         output = {"cash": _path_report(cash, quick, amounts)}
         baskets = {"SPY_buy_and_hold": ["SPY"], "equal_weight_universe_buy_and_hold": sorted(daily_markets)}
         for name, symbols in baskets.items():
             # The initial universe contains only series with an observed completed bar at inception.
-            members = [symbol for symbol in symbols if daily_markets[symbol].ends.iloc[0] <= start]
+            members = [
+                symbol
+                for symbol in symbols
+                if symbol in daily_markets and daily_markets[symbol].ends.iloc[0] <= start
+            ]
             if not members:
                 output[name] = {"status": "unavailable", "members": []}
                 continue
@@ -876,10 +1024,15 @@ def _benchmark_reports(plans, daily_markets, quick):
                 replay = _buy_hold(
                     daily_markets[symbol].market, start, end, capital, costs=protocol.COSTS, label=HISTORICAL
                 )
-                paths.append(_session_path(replay, clock, sleeve_capital))
+                paths.append(_session_path(replay, continuous, sleeve_capital))
                 fills[symbol] = replay.benchmark_status
             total = pd.concat(paths, axis=1).sum(axis=1)
-            output[name] = _path_report(total, quick, amounts) | {"members": members, "fill_status": fills}
+            daily = pd.Series(_returns(total.to_numpy(), BASE), index=continuous).loc[clock]
+            stitched = BASE * (1 + daily).cumprod()
+            output[name] = _path_report(stitched, quick, amounts) | {
+                "members": members,
+                "fill_status": fills,
+            }
         reports[scope] = output
     return reports
 
@@ -910,6 +1063,7 @@ def _portfolio_fits(cell, family_size):
             start,
             end,
             family_size,
+            capital=protocol.CAPITAL,
         )
         evidence = _edge_records(validated, prepared.name, end) if not gate["failed_gates"] else {}
         plans.append(
@@ -931,7 +1085,9 @@ def _study_cells(markets, grades, quick):
         for row in grades
         if row["timeframe"] is Timeframe.D1 and row["grade"] in protocol.ACCEPTED_GRADES
     }
-    actuals = {row["symbol"] for row in grades if row["cohort"] == "leveraged_inverse"}
+    actuals = ACTUAL_LEVERAGED_ETFS | {
+        row["symbol"] for row in grades if row["cohort"] == "leveraged_inverse"
+    }
     bases = [s for s in PORTFOLIO_SYMBOLS if s in daily]
     if not bases:
         bases = [s for s in daily if s not in actuals][:1]
@@ -1000,7 +1156,7 @@ def run_account(root, *, quick=False, hypothetical_margin=False):
     )
     strategy_trials += (folds + 1) * (2 if quick else sum(map(len, protocol.CANDIDATES)))
     grid_trials = sum(map(len, sizes.values()))
-    family_size = grid_trials + strategy_trials
+    family_size = grid_trials + strategy_trials + len(PROFILES)
     grid = {}
     for name, cell in cells.items():
         train, validation, final = chronological_split(len(cell.times), cell.purge, protocol.FRACTIONS)
@@ -1024,7 +1180,7 @@ def run_account(root, *, quick=False, hypothetical_margin=False):
     plans = _portfolio_fits(portfolio, family_size)
     if not plans:
         raise ValueError("account study requires nonempty purged daily windows")
-    profiles = {name: _profile_paths(portfolio, plans, name, quick) for name in PROFILES}
+    profiles = {name: _profile_paths(portfolio, plans, name, quick, family_size) for name in PROFILES}
     timers["portfolio_profiles"] = perf_counter() - stage
     stage = perf_counter()
     benchmark_markets = daily if not quick else {s: daily[s] for s in portfolio.series}
@@ -1033,22 +1189,30 @@ def run_account(root, *, quick=False, hypothetical_margin=False):
     study_protocol = {
         "evaluation_protocol_hash": protocol.PROTOCOL_HASH,
         "quick": quick,
-        "size_usd": POSITIONS,
-        "allocation_pct": ALLOCATIONS,
+        "size_usd": QUICK_POSITIONS if quick else POSITIONS,
+        "allocation_pct": QUICK_ALLOCATIONS if quick else ALLOCATIONS,
         "multipliers": list(range(1, 11)),
         "hypothetical_margin": hypothetical_margin,
         "portfolio_universe": PORTFOLIO_SYMBOLS,
         "portfolio_style": ACCOUNT_STYLE[0],
         "portfolio_holding_bars": ACCOUNT_HOLD,
         "forced_gross_edge_bps": FORCED_EDGE_BPS,
+        "forced_allocation_lookback_sessions": FORCED_ALLOCATION_LOOKBACK,
         "bootstrap_block_sessions": protocol.BLOCK,
         "bootstrap_seed": protocol.SEED,
         "bootstrap_samples": 29 if quick else protocol.SAMPLES,
+        "grid_ohlc_replay_draws": QUICK_REPLAY_BOOTSTRAP_DRAWS if quick else REPLAY_BOOTSTRAP_DRAWS,
         "thresholds_usd": RUIN_FLOORS,
+        "grid_halt_drawdown_pct": protocol.CAPITAL.drawdown_halt_pct,
         "random_trial_budget": RANDOM_TRIAL_BUDGET,
         "quick_daily_sessions": QUICK_DAILY_SESSIONS,
         "family_alpha": protocol.ALPHA,
+        "effective_profile_limits": {
+            name: PortfolioConfig(profile=name).limits.model_dump() for name in PROFILES
+        },
+        "instrument_terms": {key: rules.model_dump() for key, rules in INSTRUMENT_RULES.items()},
     }
+    profile_verdicts = [row["final_test"]["risk_gated"]["claim"]["verdict"] for row in profiles.values()]
     report = {
         "schema_version": 1,
         "protocol": study_protocol,
@@ -1057,9 +1221,10 @@ def run_account(root, *, quick=False, hypothetical_margin=False):
         "snapshot_created_at": manifest["created_at"],
         **protocol._code_provenance(),
         "quick": quick,
-        "claim": NO_CLAIM,
+        "claim": next((verdict for verdict in profile_verdicts if verdict != NO_CLAIM), NO_CLAIM),
         "grid_trial_count": grid_trials,
         "strategy_trial_count": strategy_trials,
+        "profile_trial_count": len(PROFILES),
         "family_size": family_size,
         "assumptions": report_assumptions(PortfolioConfig(), protocol.COSTS, LEVERAGE),
         "unavailable_scenarios": [
@@ -1095,6 +1260,36 @@ def _format_pct(value):
     return "—" if value is None else f"{100 * value:.3g}%"
 
 
+def _format_number(value):
+    return "—" if value is None else f"{value:.4g}"
+
+
+def _grid_table_row(label, metrics):
+    replay = metrics.get("ohlc_resimulation", {})
+    ruin = replay.get("ruin_usd", {})
+    return (
+        f"| {label} | {_format_pct(metrics.get('net_return'))} | "
+        f"{_format_number(metrics.get('net_expectancy_usd'))} | "
+        f"{_format_number(metrics.get('expectancy_bps'))} | "
+        f"{_format_pct(metrics.get('max_drawdown'))} | {metrics.get('underwater_sessions', '—')} / "
+        f"{metrics.get('max_drawdown_duration', '—')} | "
+        f"{_format_number(metrics.get('trade_cvar_05_usd'))} | {metrics.get('liquidation_count', '—')} | "
+        f"{_format_number(metrics.get('gap_shortfall_usd'))} | "
+        f"{_format_pct(replay.get('resampled_liquidation_fraction'))} | "
+        f"{_format_pct((ruin.get('20') or {}).get('probability'))} / "
+        f"{_format_pct((ruin.get('5') or {}).get('probability'))} | "
+        f"{_format_pct(metrics.get('cost_to_edge'))} | {metrics.get('filled_entries', '—')} | "
+        f"{metrics.get('feasibility', '—')} |"
+    )
+
+
+def _configuration_label(config):
+    return (
+        f"${config['position_usd']} / {config['allocation_pct']}% / "
+        f"{config['instrument']} / {config['multiplier']}x"
+    )
+
+
 def report_markdown(report):
     lines = [
         "# $100 account study",
@@ -1107,21 +1302,29 @@ def report_markdown(report):
         "- **HYPOTHETICAL** — synthetic daily resets, opt-in 2x margin, and gross-edge assumptions used "
         "in forced-participation scenarios. The floor and ceiling are two assumption settings, "
         "with the same risk gates and no guaranteed ordering of realized returns.",
+        f"- The hypothetical arms freeze the last funded allocation from up to {FORCED_ALLOCATION_LOOKBACK} "
+        "completed development sessions. The risk engine checks current spread, liquidity and limits "
+        "at entry. The JSON records the allocation date and any rejection at the fit close.",
         "- The grid uses modeled next-open execution with adverse extreme first. Equal exposure is "
         "an initial target before costs, cash caps and changing equity. Actual fund results are "
         "pooled in a shared account and use the observed fund OHLC history.",
+        f"- Grid replay uses a {report['protocol']['grid_halt_drawdown_pct']:g}% drawdown halt. "
+        "The portfolio replays use each named profile's configured limits.",
         "- Bootstrap draws assume independent 5-session blocks with exchangeable starts. Portfolio "
         "loss means first passage below the stated starting-capital loss threshold, including equality, "
         "over 252 or 756 sessions. Wilson 95% intervals quantify Monte Carlo uncertainty conditional "
         "on the observed input and model.",
-        "- Grid resampling compounds daily closes with aligned observed adverse marks and liquidation "
-        "flags. Ruin means equity strictly below $20 or $5. The resampling is conditional on the "
-        "observed execution path and does not regenerate signals.",
+        "- Development sizing screens resample realized daily closes and adverse marks. Final-test "
+        "grid ruin and liquidation probabilities rerun the frozen strategy on synchronized OHLC-ratio "
+        "blocks. Ruin means equity strictly below $20 or $5. The JSON records horizons, draw counts "
+        "and intervals. Resampled paths omit dividends and use the assumed cost model.",
         "- Daily paths use NYSE sessions and the latest close mark. ISO weeks and calendar months "
         "include partial periods. Walk-forward account risk state persists between folds. The benchmark "
-        "holds through intervening purges and the table samples the common OOS clock.",
+        "holds through intervening purges to update basket weights. Stitched distributions compound only "
+        "one-session benchmark returns on the common OOS clock.",
         "- An unavailable cost-to-edge ratio means no positive gross trade P&L. Gap shortfall is "
-        "the loss beyond collateral. Expectancy bps divides each closed trade by actual entry notional.",
+        "the loss beyond collateral at a gap exit. Expectancy bps divides each closed trade by actual "
+        "entry notional. Grid time under water shows total sessions and the longest run of drawdown periods.",
         "- The daily account study uses the fixed swing universe and the evaluate strategy selection "
         "candidates at the shortest registered swing holding cap. Admission uses only the completed "
         "development validation window. The JSON includes allocation and gate failures per window.",
@@ -1132,13 +1335,16 @@ def report_markdown(report):
         f"- Evaluate protocol hash `{protocol.PROTOCOL_HASH}`",
         f"- Snapshot manifest SHA-256 `{report['snapshot_manifest_hash']}`",
         f"- Git commit `{report['code_git_commit']}` (worktree dirty: {report['code_worktree_dirty']})",
+        f"- Run mode {'quick mechanics check' if report['quick'] else 'full study'}",
+        f"- Portfolio universe {', '.join(report['portfolio_symbols'])}",
         "",
         f"**{report['claim']}**",
         "",
         "## Sizing, allocation and leverage",
         "",
         f"Searched {report['grid_trial_count']} grid configurations and counted "
-        f"{report['strategy_trial_count']} strategy trials in the {report['family_size']}-trial family.",
+        f"{report['strategy_trial_count']} strategy and {report['profile_trial_count']} profile trials "
+        f"in the {report['family_size']}-trial family.",
         "",
         *[f"- {scenario}" for scenario in report["unavailable_scenarios"]],
     ]
@@ -1156,26 +1362,43 @@ def report_markdown(report):
                 "",
                 *[f"- {reason}: {count}" for reason, count in sorted(failures.items())],
                 "",
-                "| Collateral | Allocation | Model | Leverage | Final return | Max DD | Cost/edge | Fills |",
-                "| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+                "| Final-test configuration | Return | Exp. USD | Exp. bps | Max DD | Under water | "
+                "5% ES USD | Liquidations | Gap shortfall USD | Resampled liquidation | "
+                "Ruin $20 / $5 | Cost/edge | Entries | Feasibility |",
+                "| --- |" + " ---: |" * 12 + " --- |",
             ]
         )
         for row in grid["holdout"]:
             config, m = row["configuration"], row["metrics"]
-            kind = config["instrument"] + (" (concentrated)" if row["concentrated_downside_scenario"] else "")
-            lines.append(
-                f"| ${config['position_usd']} | {config['allocation_pct']}% | {kind} | "
-                f"{config['multiplier']}x | "
-                f"{_format_pct(m.get('net_return'))} | {_format_pct(m.get('max_drawdown'))} | "
-                f"{_format_pct(m.get('cost_to_edge'))} | {m.get('filled_entries', '—')} |"
-            )
+            suffix = " · concentrated downside" if row["concentrated_downside_scenario"] else ""
+            label = _configuration_label(config) + suffix
+            lines.append(_grid_table_row(label, m))
+            if config["multiplier"] > 1:
+                lines.append(_grid_table_row(f"Matched 1x for {label}", row["matched_one_x"]))
             if (comparison := row["equal_initial_notional"]) and comparison["unleveraged"] is not None:
-                other = comparison["unleveraged"]
                 lines.append(
-                    f"| ${comparison['target_notional_usd']:g} | 100% | equal-notional 1x | 1x | "
-                    f"{_format_pct(other['net_return'])} | {_format_pct(other['max_drawdown'])} | "
-                    f"{_format_pct(other['cost_to_edge'])} | {other['filled_entries']} |"
+                    _grid_table_row(
+                        f"${comparison['target_notional_usd']:g} equal-notional 1x for {label}",
+                        comparison["unleveraged"],
+                    )
                 )
+        lines.append("")
+        for row in grid["holdout"]:
+            label = _configuration_label(row["configuration"])
+            comparisons = (
+                f"beats matched 1x {row['beats_matched_one_x']}, "
+                f"beats cash {row['metrics'].get('beats_cash')}"
+            )
+            if row["equal_initial_notional"]:
+                equal = row["equal_initial_notional"]
+                if equal["unavailable_reason"]:
+                    comparisons += f", equal-notional 1x unavailable ({equal['unavailable_reason']})"
+                else:
+                    comparisons += f", beats equal-notional 1x {equal['beats_equal_notional_one_x']}"
+            failures = row["claim"]["failed_gates"]
+            if row["leverage_gate"]:
+                failures = list(dict.fromkeys(row["leverage_gate"]["failed_gates"] + failures))
+            lines.append(f"- {label} — {comparisons}. Gates — {', '.join(failures) or 'passed'}.")
     for scope, benchmarks in report["benchmarks"].items():
         lines.extend(
             [
@@ -1242,6 +1465,27 @@ def report_markdown(report):
                 f"| {name} | ${branch['ending_equity_usd']:.2f} | {_format_pct(branch['max_drawdown'])} | "
                 f"{branch['longest_drawdown_sessions']} | {' | '.join(cells)} |"
             )
+        lines.extend(
+            [
+                "",
+                "| Path | Era | Sessions | Net return | Max DD |",
+                "| --- | --- | ---: | ---: | ---: |",
+            ]
+        )
+        for name, branch in branches.items():
+            for era, breakdown in branch.get("era", {}).items():
+                lines.append(
+                    f"| {name} | {era} | {breakdown['sessions']} | "
+                    f"{_format_pct(breakdown['net_return'])} | {_format_pct(breakdown['max_drawdown'])} |"
+                )
+        lines.append("")
+        for name, branch in branches.items():
+            if "trades" in branch:
+                lines.append(
+                    f"- {name} — {branch['trades']} closed trades, "
+                    f"{'all cash' if branch['cash_only'] else 'risk-gated fills'}, "
+                    f"{branch['claim']['verdict']}."
+                )
     lines.extend(
         [
             "",
@@ -1252,7 +1496,8 @@ def report_markdown(report):
                 for name, seconds in report["timings_seconds"].items()
             ],
             "",
-            "`results.json` contains every configuration, the daily equity curves and the era breakdown.",
+            "`results.json` contains every development configuration and rejection, the daily equity "
+            "curves, allocation decisions, and the complete gate results.",
             "",
         ]
     )

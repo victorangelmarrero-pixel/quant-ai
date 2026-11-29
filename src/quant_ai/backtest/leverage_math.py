@@ -50,7 +50,7 @@ def liquidation_price(
     return entry * (1 - direction * (1 / leverage - maintenance_rate - prepaid_fraction)) / denominator
 
 
-def carrying_liquidation(pos, cost: AssetCosts, terms: SimulationTerms):
+def carrying_liquidation(pos, cost: AssetCosts, terms: SimulationTerms, *, planned_carry=0):
     notional = pos.entry.shares * pos.entry.raw_price
     exit_fraction = (
         cost.crossing
@@ -64,7 +64,7 @@ def carrying_liquidation(pos, cost: AssetCosts, terms: SimulationTerms):
         terms.rules.maintenance_margin_rate,
         direction=pos.bracket.direction,
         exit_fee_fraction=exit_fraction,
-        prepaid_fraction=prepaid,
+        prepaid_fraction=prepaid + planned_carry,
     )
 
 

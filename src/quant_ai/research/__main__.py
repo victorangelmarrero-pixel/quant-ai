@@ -136,9 +136,16 @@ def main() -> None:
             cash = sum(
                 profile["final_test"]["risk_gated"]["cash_only"] for profile in report["profiles"].values()
             )
+            hypothetical_trades = sum(
+                branch["trades"]
+                for profile in report["profiles"].values()
+                for name, branch in profile["final_test"].items()
+                if name.startswith("forced_participation")
+            )
             print(
                 f"{report['claim']} | {report['grid_trial_count']} grid configurations | "
                 f"{cash}/{len(report['profiles'])} final-test profiles held cash | "
+                f"{hypothetical_trades} hypothetical final-test closed trades across scenarios | "
                 f"{report['timings_seconds']['total']:.2f}s | {out}"
             )
         else:

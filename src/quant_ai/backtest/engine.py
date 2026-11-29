@@ -13,7 +13,7 @@ from quant_ai.anomaly.base import QualityGate, SeriesContext, bar_context
 from quant_ai.anomaly.detectors import RegimeTransition
 from quant_ai.backtest import HISTORICAL, HYPOTHETICAL, NO_CLAIM, SURVIVORSHIP, SYNTHETIC
 from quant_ai.backtest.adaptive_exits import ExitBar, ExitPolicy, ExitPosition, Levels
-from quant_ai.backtest.carry import borrow_charge, funding_charge
+from quant_ai.backtest.carry import borrow_charge, funding_charge, planned_carry_fraction
 from quant_ai.backtest.costs import (
     DEFAULT_COST_TO_REWARD,
     MIN_ORDER_TOLERANCE_USD,
@@ -278,6 +278,7 @@ def _size(
     max_cost_to_reward,
     share_unit=1,
     terms=None,
+    carry=0,
 ):
     direction = bracket.direction
     multiplier = terms.notional_multiplier if terms else 1
@@ -285,7 +286,7 @@ def _size(
         return 0, "invalid_risk_distance"
     request = position_usd
     if risk_pct is not None:
-        request = stop_budget_notional(raw, bracket.stop, equity * risk_pct / 100, cost, direction)
+        request = stop_budget_notional(raw, bracket.stop, equity * risk_pct / 100, cost, direction, carry)
     cap = equity * capital.max_position_pct_of_equity / 100 * multiplier
     reserve = equity * capital.min_cash_reserve_pct / 100
     entry_dollars_per_notional = cost.buy_multiplier
@@ -312,8 +313,12 @@ def _size(
     if shares <= 0 or shares * raw < minimum - MIN_ORDER_TOLERANCE_USD:
         return 0, "min_order"
     if max_cost_to_reward is not None and not fill_economics_ok(
-        raw, bracket.stop, bracket.target, shares * raw, cost, direction, max_cost_to_reward
+        raw, bracket.stop, bracket.target, shares * raw, cost, direction, max_cost_to_reward, carry=carry
     ):
+        if carry and fill_economics_ok(
+            raw, bracket.stop, bracket.target, shares * raw, cost, direction, max_cost_to_reward
+        ):
+            return 0, "edge_consumed_by_scheduled_carry"
         return 0, "edge_consumed_by_costs"
     return float(shares), "participation_reduced" if liquid_cap < intended else "entry"
 
@@ -1182,6 +1187,20 @@ def run_backtest(
                     if markets[symbol].price_basis == SPLIT_ADJUSTED
                     else 1
                 )
+                market = markets[symbol]
+                carry = (
+                    planned_carry_fraction(
+                        terms.rules,
+                        terms.multiplier,
+                        bracket.direction,
+                        market.asset_class,
+                        market.timeframe,
+                        at,
+                        max_holding_bars,
+                    )
+                    if terms and terms.margined
+                    else 0
+                )
                 shares, reason = _size(
                     bar.open,
                     bracket,
@@ -1194,6 +1213,7 @@ def run_backtest(
                     max_cost_to_reward,
                     share_unit,
                     terms,
+                    carry,
                 )
                 if risk_engine is not None:
                     try:
@@ -1246,6 +1266,7 @@ def run_backtest(
                             max_cost_to_reward,
                             share_unit,
                             terms,
+                            carry,
                         )
                         if not shares:
                             reason = fill_reason
@@ -1258,7 +1279,8 @@ def run_backtest(
                 pos = Position(
                     quote(symbol, at, side, shares, bar.open, reason),
                     bracket,
-                    _stop_loss(bar.open, bracket.stop, shares, cost, bracket.direction),
+                    _stop_loss(bar.open, bracket.stop, shares, cost, bracket.direction)
+                    + shares * bar.open * carry,
                     financed_at=at,
                     initial_bracket=bracket if exit_policy is not None else None,
                 )
@@ -1266,7 +1288,7 @@ def run_backtest(
                     pos.collateral = shares * bar.open / terms.notional_multiplier
                     if terms.margined:
                         pos.debt = shares * bar.open - pos.collateral
-                        boundary = carrying_liquidation(pos, cost, terms)
+                        boundary = carrying_liquidation(pos, cost, terms, planned_carry=carry)
                         if not stop_within_liquidation_buffer(
                             bar.open,
                             bracket.stop,

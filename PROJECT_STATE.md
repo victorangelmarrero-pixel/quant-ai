@@ -3,7 +3,7 @@
 - Tier 0 Yahoo: 200 series, 448 requests, 0 errors, daily from 2000 + 1h 700d / 5m 55d / 1m 25d (Yahoo hard limits). Data dir ~43 MB (budget 2 GB, hard stop 1.6 GB).
 - Tier 1 Coinbase (15 USD pairs x 1d/1h/5m/1m): runner `scripts/run_tier1.sh` (log `data/logs/tier1.log`, resumable via `data/manifest.json`). Throughput raised 0.7 -> ~3.9 req/s (keep-alive + 4 workers, shared 5 req/s cap vs documented 10/s public limit).
 - Real-data defects fixed: Yahoo backfill false restatement; Yahoo intraday window clamp + per-series failure isolation; Coinbase connection-per-request latency.
-- Not done: Alpaca (needs your approval), Binance/perp data (eligibility unresolved, docs/PERP_DATA_RESEARCH.md), evaluation/optimization reruns, daily/weekly/monthly $100 return distributions.
+- Not done: Alpaca, Binance/perp data (eligibility unresolved, docs/PERP_DATA_RESEARCH.md), and the full $100 account study.
 - Resume: `nohup caffeinate -i scripts/run_tier1.sh >/dev/null 2>&1 &` (safe to repeat; completed series skipped).
 Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 
@@ -13,6 +13,7 @@ Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 - The opt-in `flat_by_session_close` exits remaining equity and ETF positions at the NYSE calendar close, including early closes. Forced fills use the last completed same-session bar's close and standard costs. Crypto ignores the flag.
 - Stitched walk-forward risk marks now carry cumulative fold costs. The summary reconciles to the sum of fold costs and the closed-trade costs in the regression fixture.
 - Task 2a adds the offline `quant_ai.research evaluate` CLI for verified Yahoo snapshots. Evaluation uses a hashed protocol, purged frozen selection, long-only $100 books, and a joint anomaly family for both entry delays. Only the quick mechanics run has been run on the Yahoo snapshot. The full study and its runtime remain unmeasured.
+- Task 2b adds `quant_ai.research account` for the $100 sizing and leverage grid, risk-gated portfolio return distributions, and cash and buy-and-hold comparisons. The real-snapshot quick run exercised hypothetical entries and the opt-in 2x margin comparisons. Scheduled carry now enters replay reward checks, initial risk and the pre-trade liquidation buffer. The full account-study runtime remains unmeasured.
 
 ## Done in Phase 3
 - `indicators.py` (causal, vectorized), `strategies/` (trend, mean reversion, momentum, MTF), `anomaly/` (9 detectors,
