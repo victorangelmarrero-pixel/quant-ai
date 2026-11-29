@@ -82,6 +82,11 @@ def main() -> None:
     validate.add_argument("--snapshot", type=Path, required=True)
     validate.add_argument("--universe", type=Path, required=True)
     validate.add_argument("--out", type=Path, required=True)
+    evaluation = commands.add_parser("evaluate", help="run the pre-registered offline strategy evaluation")
+    evaluation.add_argument("--snapshot", type=Path, required=True)
+    evaluation.add_argument("--out", type=Path, required=True)
+    evaluation.add_argument("--symbols", nargs="+")
+    evaluation.add_argument("--quick", action="store_true")
     args = parser.parse_args()
 
     try:
@@ -91,6 +96,27 @@ def main() -> None:
         elif args.command == "verify":
             manifest = verify_snapshot(args.snapshot)
             print(f"Verified {len(manifest['files'])} Parquet files in {args.snapshot}")
+        elif args.command == "evaluate":
+            from quant_ai.research.evaluate import (
+                output_directory,
+                protocol_markdown,
+                report_markdown,
+                results_json,
+                run_evaluation,
+            )
+
+            out = output_directory(args.snapshot, args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            _write_report(out / "report.md", protocol_markdown())
+            report = run_evaluation(args.snapshot, symbols=args.symbols, quick=args.quick)
+            _write_report(out / "results.json", results_json(report))
+            _write_report(out / "report.md", report_markdown(report))
+            print(
+                f"{report['claim']} | {len(report['strategies'])} strategy cells | "
+                f"{report['strategy_family_trial_count']} grid trials | "
+                f"{report['anomalies']['family_size']} anomaly hypotheses | "
+                f"{report['timings_seconds']['total']:.2f}s | {out}"
+            )
         else:
             if args.out.suffix != ".json" or args.out.name.casefold() == MANIFEST:
                 raise ValueError("validation output must be a .json path distinct from the snapshot manifest")

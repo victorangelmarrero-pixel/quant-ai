@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import product
 from math import comb, isfinite
 
 import numpy as np
@@ -119,16 +120,16 @@ class Outcome:
         return vars(self) | {"event": self.event.model_dump()}
 
 
-def _forward(ctx, horizon, direction, cost: AssetCosts, notional):
+def _forward(ctx, horizon, direction, cost: AssetCosts, notional, *, delay=1):
     # Index each label by its entry bar. Only labels with a preceding signal bar
     # and a continuous path through the last held close enter either distribution.
     n = len(ctx.df)
     gross, net = np.full(n, np.nan), np.full(n, np.nan)
     if n <= horizon:
         return gross, net
-    entries = np.arange(1, n - horizon + 1)
+    entries = np.arange(delay, n - horizon + 1)
     broken = np.r_[0, np.cumsum(~ctx.bars["contiguous"].to_numpy())]
-    starts = entries[broken[entries + horizon] == broken[entries]]
+    starts = entries[broken[entries + horizon] == broken[entries - delay + 1]]
     exits = starts + horizon - 1
     ratio = ctx.df["close"].to_numpy()[exits] / ctx.df["open"].to_numpy()[starts]
     gross[starts] = direction * (ratio - 1)
@@ -168,6 +169,7 @@ def validate_anomalies(
     scanner: ScannerConfig | None = None,
     costs: CostModel | None = None,
     horizons: tuple[int, ...] = (1, 3, 6, 12, 24),
+    entry_delays: tuple[int, ...] | None = None,
     q: float = 0.10,
     min_events: int = 30,
     permutations: int | None = None,
@@ -177,7 +179,8 @@ def validate_anomalies(
     as_of=None,
     label: str = SYNTHETIC,
 ) -> dict:
-    for count in (*horizons, min_events):
+    delays = (1,) if entry_delays is None else entry_delays
+    for count in (*horizons, *delays, min_events):
         validate_holding_bars(count)
     if permutations is not None:
         validate_holding_bars(permutations)
@@ -187,6 +190,8 @@ def validate_anomalies(
     costs = costs or CostModel()
     if (
         not horizons
+        or not delays
+        or len(set(delays)) != len(delays)
         or min(horizons) < 1
         or len(set(horizons)) != len(horizons)
         or not 0 < q < 1
@@ -234,6 +239,7 @@ def validate_anomalies(
             action_history[tf, symbol] = _session_actions(market)
             ends_by_key[tf, symbol] = ends
 
+    schedules = tuple(product(horizons, delays))
     rows = []
     discoveries, holdouts = [], []
     observed_outcomes = defaultdict(list)
@@ -264,9 +270,11 @@ def validate_anomalies(
                     planned[detector.name, a] = a
 
         labels = {
-            (symbol, h, side): _forward(ctx, h, side, costs.for_asset(ctx.asset_class), position_usd)
+            (symbol, h, delay, side): _forward(
+                ctx, h, side, costs.for_asset(ctx.asset_class), position_usd, delay=delay
+            )
             for symbol, ctx in contexts.items()
-            for h in horizons
+            for h, delay in schedules
             for side in (-1, 1)
         }
 
@@ -284,7 +292,7 @@ def validate_anomalies(
                 }
                 event = justify(event, leg_ctx, label=f" ({leg})" if leg != symbol else "")
             # A cross-series event can be known later than the primary leg's close.
-            i = int(ctx.df["ts"].searchsorted(event.known_at, side="left"))
+            first_entry = int(ctx.df["ts"].searchsorted(event.known_at, side="left"))
             event_idx = int(ctx.df["ts"].searchsorted(event.bar_ts))
             bar = ctx.df.iloc[event_idx]
             directions = _directions(event, bar)
@@ -293,9 +301,10 @@ def validate_anomalies(
                 artefacts.append({"event": event.model_dump(), "outcomes": destination})
             elif not directions:
                 unscored.append({"event": event.model_dump(), "reason": "flat_move"})
-            for horizon in horizons:
+            for horizon, delay in schedules:
+                i = first_entry + delay - 1
                 for name, direction in directions:
-                    gross, net = labels[symbol, horizon, direction]
+                    gross, net = labels[symbol, horizon, delay, direction]
                     if i >= len(gross) or not np.isfinite(gross[i]):
                         continue
                     outcome = Outcome(
@@ -307,9 +316,16 @@ def validate_anomalies(
                         float(net[i]),
                     )
                     if event.rejected_reason:
-                        destination.append({"horizon": horizon, "direction": name, **outcome.report()})
+                        destination.append(
+                            {
+                                "horizon": horizon,
+                                "direction": name,
+                                **({"entry_delay_bars": delay} if entry_delays is not None else {}),
+                                **outcome.report(),
+                            }
+                        )
                     else:
-                        key = (event.detector, event.symbol, tf, horizon, name)
+                        key = (event.detector, event.symbol, tf, horizon, delay, name)
                         observed_outcomes[key].append(outcome)
 
         for (detector, symbol), primary in sorted(planned.items()):
@@ -326,11 +342,11 @@ def validate_anomalies(
             )
             if detector == "flash_crash_candidate":
                 names.pop("bias_short")
-            for h in horizons:
+            for h, delay in schedules:
                 for name, direction in names.items():
-                    key = (detector, symbol, tf, h, name)
+                    key = (detector, symbol, tf, h, delay, name)
                     outcomes = observed_outcomes.pop(key, [])
-                    baseline, _ = labels.get((primary, h, direction), (np.array([]), None))
+                    baseline, _ = labels.get((primary, h, delay, direction), (np.array([]), None))
                     midpoint = midpoints.get(primary, 0)
                     discovery = _independent(
                         (
@@ -350,7 +366,7 @@ def validate_anomalies(
                     viable = baseline[:midpoint][np.isfinite(baseline[:midpoint])]
                     first, second = baseline.copy(), baseline.copy()
                     first[max(0, midpoint - h + 1) :] = np.nan
-                    second[:midpoint] = np.nan
+                    second[: midpoint + delay - 1] = np.nan
                     matching = strata.get(primary)
                     discoveries.append((first, [o.entry_index for o in discovery], matching, h))
                     holdouts.append((second, [o.entry_index for o in holdout], matching, h))
@@ -360,6 +376,7 @@ def validate_anomalies(
                             "symbol": symbol,
                             "timeframe": tf,
                             "horizon": h,
+                            **({"entry_delay_bars": delay} if entry_delays is not None else {}),
                             "direction": name,
                             "short_research_only": direction < 0,
                             "n_independent": len(independent),

@@ -11,6 +11,8 @@ Commits: Phase 1 `5f6bb95`, Phase 2 `de76c1b`, Phase 3 (see `git log`).
 
 - Stitched walk-forward metrics use the minimum test-fold bar coverage and report each fold's coverage.
 - The opt-in `flat_by_session_close` exits remaining equity and ETF positions at the NYSE calendar close, including early closes. Forced fills use the last completed same-session bar's close and standard costs. Crypto ignores the flag.
+- Stitched walk-forward risk marks now carry cumulative fold costs. The summary reconciles to the sum of fold costs and the closed-trade costs in the regression fixture.
+- Task 2a adds the offline `quant_ai.research evaluate` CLI for verified Yahoo snapshots. Evaluation uses a hashed protocol, purged frozen selection, long-only $100 books, and a joint anomaly family for both entry delays. Only the quick mechanics run has been run on the Yahoo snapshot. The full study and its runtime remain unmeasured.
 
 ## Done in Phase 3
 - `indicators.py` (causal, vectorized), `strategies/` (trend, mean reversion, momentum, MTF), `anomaly/` (9 detectors,

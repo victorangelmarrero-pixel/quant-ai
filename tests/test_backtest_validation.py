@@ -15,6 +15,7 @@ from quant_ai.backtest.engine import SPLIT_ADJUSTED, BacktestResult, Ledger, Mar
 from quant_ai.backtest.metrics import periods_per_year, summarize
 from quant_ai.backtest.smallaccount import pareto_efficient, small_account_study
 from quant_ai.backtest.validation import (
+    _random_benchmark,
     bootstrap_report,
     chronological_split,
     claim_verdict,
@@ -216,6 +217,12 @@ def test_train_selection_cannot_use_test_rows_and_walk_is_stitched():
     walk = first["walk_forward"]
     wealth = np.prod([1 + w["test"]["metrics"]["net_return"] for w in walk["windows"]])
     assert walk["stitched"]["net_return"] == pytest.approx(wealth - 1)
+    fold_costs = [w["test"]["metrics"]["cost_drag_usd"] for w in walk["windows"]]
+    assert sum(cost > 0 for cost in fold_costs) >= 2
+    stitched = walk["stitched"]
+    assert stitched["cost_drag_usd"] == pytest.approx(sum(fold_costs))
+    assert stitched["cost_drag_usd"] == pytest.approx(stitched["costs_usd"])
+    assert stitched["gross_return"] == pytest.approx(wealth - 1 + sum(fold_costs) / 100)
     assert first["claim"]["verdict"] == NO_CLAIM
 
 
@@ -347,6 +354,29 @@ def test_seeded_random_baseline_has_matched_trials_and_finite_rank():
     assert random["matched_trials"] == len(random["net_returns"]) == 20
     assert random["p_value"] == random["rank"] / 21
     assert 1 <= random["rank"] <= 21
+
+
+def test_futile_random_baseline_cannot_pass_the_fixed_trial_test():
+    rows = [entry, (100, 101, 85, 91, 0), *([flat] * 10)]
+    source = market(rows)
+    strategy = TestGridStrategy(1)
+    actual = run_backtest([source], strategy, max_holding_bars=2)
+    options = dict(
+        seed=4,
+        trials=99,
+        capital=CapitalConfig(),
+        deadlines={},
+        engine_options={"max_holding_bars": 2},
+    )
+    start, end = source.bars.ts.iloc[0], source.bars.ts.iloc[-1] + pd.Timedelta(hours=1)
+    full = _random_benchmark([source], strategy, actual, start, end, **options)
+    stopped = _random_benchmark(
+        [source], strategy, actual, start, end, **options, stop_if_p_exceeds=0.02, minimum_trials=3
+    )
+    assert stopped["matched_trials"] == 3
+    assert stopped["net_returns"] == full["net_returns"][:3]
+    assert stopped["p_value"] is None
+    assert 0.02 < stopped["p_value_lower_bound"] <= full["p_value"]
 
 
 def test_missing_crypto_cache_preserves_equity_annualization():

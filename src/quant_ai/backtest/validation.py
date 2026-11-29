@@ -257,9 +257,21 @@ class _RandomEntry:
 
 
 def _random_benchmark(
-    markets, strategy, actual, start, end, *, seed, trials, capital, deadlines, engine_options
+    markets,
+    strategy,
+    actual,
+    start,
+    end,
+    *,
+    seed,
+    trials,
+    capital,
+    deadlines,
+    engine_options,
+    stop_if_p_exceeds=None,
+    minimum_trials=1,
 ):
-    """Shuffle each symbol's eligible long signal count; retain the execution policy."""
+    """Shuffle entry timing. An optional futility stop uses the fixed-trial p-value lower bound."""
     metadata = {
         "requested_trials": trials,
         "seed": seed,
@@ -271,6 +283,7 @@ def _random_benchmark(
     sources = {market.symbol: market for market in markets}
     observed = summarize(actual)["net_return"]
     net_returns = []
+    rank = 1
     for _ in range(trials):
         result = run_backtest(
             markets,
@@ -282,7 +295,17 @@ def _random_benchmark(
             **engine_options,
         )
         net_returns.append(summarize(result)["net_return"])
-    rank = 1 + sum(r >= observed - 1e-12 for r in net_returns)
+        rank += net_returns[-1] >= observed - 1e-12
+        if stop_if_p_exceeds is not None and minimum_trials <= len(net_returns) < trials:
+            lower_bound = rank / (trials + 1)
+            if lower_bound > stop_if_p_exceeds:
+                return metadata | {
+                    "p_value": None,
+                    "p_value_lower_bound": lower_bound,
+                    "rank": None,
+                    "matched_trials": len(net_returns),
+                    "net_returns": net_returns,
+                }
     return metadata | {
         "p_value": rank / (len(net_returns) + 1),
         "rank": rank,
@@ -446,8 +469,15 @@ def validate_strategy(
     if walk_results:
         first = walk_results[0]
         stitched_ledger = []
+        stitched_marks = []
         cumulative_costs = 0.0
         for part in walk_results:
+            stitched_marks.extend(
+                replace(
+                    row, costs=row.costs + cumulative_costs, gross_equity=row.gross_equity + cumulative_costs
+                )
+                for row in part.risk_marks
+            )
             stitched_ledger.extend(
                 replace(
                     row, costs=row.costs + cumulative_costs, gross_equity=row.gross_equity + cumulative_costs
@@ -458,7 +488,7 @@ def validate_strategy(
         stitched = replace(
             first,
             ledger=stitched_ledger,
-            risk_marks=[row for part in walk_results for row in part.risk_marks],
+            risk_marks=stitched_marks,
             expected_return_times=tuple(at for part in walk_results for at in part.expected_return_times),
             bar_coverage=min(part.bar_coverage for part in walk_results),
             trades=[t for result in walk_results for t in result.trades],
