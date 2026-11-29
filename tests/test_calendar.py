@@ -1,0 +1,82 @@
+from datetime import date
+
+from conftest import utc
+
+from quant_ai.data import calendar as cal
+from quant_ai.data.models import AssetClass, Timeframe
+
+
+def test_2026_holidays():
+    h = cal.holidays(2026)
+    assert set(h) == {
+        date(2026, 1, 1),
+        date(2026, 1, 19),
+        date(2026, 2, 16),
+        date(2026, 4, 3),
+        date(2026, 5, 25),
+        date(2026, 6, 19),
+        date(2026, 7, 3),
+        date(2026, 9, 7),
+        date(2026, 11, 26),
+        date(2026, 12, 25),
+    }
+
+
+def test_observed_rules():
+    assert date(2027, 12, 24) in cal.holidays(2027)  # Christmas on Saturday -> Friday
+    assert date(2021, 12, 31) not in cal.holidays(2022)  # Saturday New Year: no observance
+    assert date(2023, 1, 2) in cal.holidays(2023)  # Sunday New Year -> Monday
+
+
+def test_dst_open_times():
+    assert cal.session_bounds(date(2026, 10, 30))[0] == utc(2026, 10, 30, 13, 30)  # EDT
+    assert cal.session_bounds(date(2026, 11, 2))[0] == utc(2026, 11, 2, 14, 30)  # EST
+    assert cal.session_bounds(date(2026, 3, 6))[0] == utc(2026, 3, 6, 14, 30)  # EST
+    assert cal.session_bounds(date(2026, 3, 9))[0] == utc(2026, 3, 9, 13, 30)  # EDT
+
+
+def test_early_close_and_closed_days():
+    assert cal.is_early_close(date(2026, 11, 27))
+    assert cal.session_bounds(date(2026, 11, 27))[1] == utc(2026, 11, 27, 18, 0)
+    assert cal.is_early_close(date(2026, 12, 24))
+    assert not cal.is_early_close(date(2026, 7, 3))  # market closed that day
+    assert cal.session_bounds(date(2026, 11, 26)) is None
+    assert cal.session_bounds(date(2026, 11, 28)) is None
+
+
+def test_bar_counts():
+    assert len(cal.session_bar_starts(date(2026, 11, 25), Timeframe.M5)) == 78
+    assert len(cal.session_bar_starts(date(2026, 11, 27), Timeframe.M5)) == 42
+    assert len(cal.session_bar_starts(date(2026, 11, 25), Timeframe.H1)) == 7
+    assert len(cal.session_bar_starts(date(2026, 11, 27), Timeframe.H1)) == 4
+    assert len(cal.session_bar_starts(date(2026, 11, 25), Timeframe.D1)) == 1
+
+
+def test_expected_starts_skip_closed_days():
+    idx = cal.expected_bar_starts(
+        AssetClass.EQUITY, Timeframe.D1, utc(2026, 11, 23), utc(2026, 11, 30, 23, 59)
+    )
+    assert [t.day for t in idx] == [23, 24, 25, 27, 30]  # no 26 (Thanksgiving), no weekend
+
+
+def test_latest_complete_bar_on_weekend_is_early_close_last_bar():
+    now = utc(2026, 11, 29, 12, 0)
+    got = cal.latest_complete_bar_start(AssetClass.ETF, Timeframe.M5, now)
+    assert got == utc(2026, 11, 27, 17, 55)  # 12:55 ET on the early-close Friday
+
+
+def test_latest_complete_bar_mid_session_excludes_forming_bar():
+    now = utc(2026, 11, 25, 15, 3)  # 10:03 ET, bar 10:00 forming
+    assert cal.latest_complete_bar_start(AssetClass.EQUITY, Timeframe.M5, now) == utc(
+        2026, 11, 25, 14, 55
+    )
+
+
+def test_crypto_expected_and_latest():
+    idx = cal.expected_bar_starts(
+        AssetClass.CRYPTO, Timeframe.M5, utc(2026, 1, 1, 0, 1), utc(2026, 1, 1, 0, 20)
+    )
+    assert [t.minute for t in idx] == [5, 10, 15, 20]
+    assert cal.latest_complete_bar_start(
+        AssetClass.CRYPTO, Timeframe.M5, utc(2026, 1, 1, 0, 12)
+    ) == utc(2026, 1, 1, 0, 5)

@@ -30,6 +30,35 @@ class RiskDefaults(BaseModel):
     max_daily_loss_pct: float = Field(default=3.0, gt=0, le=10.0)
 
 
+class DataConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Minimum seconds between successful refreshes of a series (cache TTL), per timeframe.
+    refresh_seconds: dict[str, int] = {
+        "1m": 60,
+        "5m": 300,
+        "15m": 900,
+        "1h": 1800,
+        "4h": 3600,
+        "1d": 21600,
+    }
+    # Default history to request on first download (kept small on purpose), in days.
+    default_lookback_days: dict[str, int] = {
+        "1m": 2,
+        "5m": 5,
+        "15m": 10,
+        "1h": 30,
+        "4h": 30,
+        "1d": 90,
+    }
+    min_interval_s: dict[str, float] = {"yahoo": 1.0, "ccxt": 0.5}  # per provider family
+    max_attempts: int = Field(default=3, ge=1, le=6)
+    backoff_seconds: float = Field(default=1.0, ge=0)
+    overlap_bars: int = Field(default=2, ge=1)  # re-fetched bars, to detect restatements
+    stale_tolerance_bars: int = Field(default=2, ge=0)
+    restatement_tolerance: float = Field(default=1e-4, gt=0)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -37,6 +66,7 @@ class Settings(BaseModel):
     data_dir: Path = Path("./data")
     ai: AIConfig = AIConfig()
     risk: RiskDefaults = RiskDefaults()
+    data: DataConfig = DataConfig()
 
 
 def load_settings(env: dict[str, str] | None = None) -> Settings:

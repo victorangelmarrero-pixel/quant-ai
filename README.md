@@ -10,4 +10,10 @@ trading only until separately authorized. Not financial advice.
 .venv/bin/pip install -e '.[dev]'
 .venv/bin/pytest && .venv/bin/ruff check .
 ```
+Market data (free, keyless; small defaults):
+```bash
+.venv/bin/python -m quant_ai.data update --days 5   # watchlist in config/watchlist.toml
+.venv/bin/python -m quant_ai.data status
+.venv/bin/pytest -m live                            # optional live smoke test (network)
+```
 Status and next steps: `PROJECT_STATE.md`. Design: `ARCHITECTURE.md`.
