@@ -87,6 +87,11 @@ def main() -> None:
     evaluation.add_argument("--out", type=Path, required=True)
     evaluation.add_argument("--symbols", nargs="+")
     evaluation.add_argument("--quick", action="store_true")
+    account = commands.add_parser("account", help="run the offline $100 account study")
+    account.add_argument("--snapshot", type=Path, required=True)
+    account.add_argument("--out", type=Path, required=True)
+    account.add_argument("--quick", action="store_true")
+    account.add_argument("--hypothetical-margin", action="store_true")
     args = parser.parse_args()
 
     try:
@@ -115,6 +120,25 @@ def main() -> None:
                 f"{report['claim']} | {len(report['strategies'])} strategy cells | "
                 f"{report['strategy_family_trial_count']} grid trials | "
                 f"{report['anomalies']['family_size']} anomaly hypotheses | "
+                f"{report['timings_seconds']['total']:.2f}s | {out}"
+            )
+        elif args.command == "account":
+            from quant_ai.research.account import output_directory, report_markdown, run_account
+            from quant_ai.research.evaluate import results_json
+
+            out = output_directory(args.snapshot, args.out)
+            report = run_account(
+                args.snapshot, quick=args.quick, hypothetical_margin=args.hypothetical_margin
+            )
+            out.mkdir(parents=True, exist_ok=False)
+            _write_report(out / "results.json", results_json(report))
+            _write_report(out / "report.md", report_markdown(report))
+            cash = sum(
+                profile["final_test"]["risk_gated"]["cash_only"] for profile in report["profiles"].values()
+            )
+            print(
+                f"{report['claim']} | {report['grid_trial_count']} grid configurations | "
+                f"{cash}/{len(report['profiles'])} final-test profiles held cash | "
                 f"{report['timings_seconds']['total']:.2f}s | {out}"
             )
         else:

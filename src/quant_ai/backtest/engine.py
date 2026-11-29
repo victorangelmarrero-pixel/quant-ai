@@ -14,7 +14,13 @@ from quant_ai.anomaly.detectors import RegimeTransition
 from quant_ai.backtest import HISTORICAL, HYPOTHETICAL, NO_CLAIM, SURVIVORSHIP, SYNTHETIC
 from quant_ai.backtest.adaptive_exits import ExitBar, ExitPolicy, ExitPosition, Levels
 from quant_ai.backtest.carry import borrow_charge, funding_charge
-from quant_ai.backtest.costs import DEFAULT_COST_TO_REWARD, CostModel, fill_economics_ok, stop_budget_notional
+from quant_ai.backtest.costs import (
+    DEFAULT_COST_TO_REWARD,
+    MIN_ORDER_TOLERANCE_USD,
+    CostModel,
+    fill_economics_ok,
+    stop_budget_notional,
+)
 from quant_ai.backtest.costs import net_stop_loss as _stop_loss
 from quant_ai.backtest.leverage_math import (
     SimulationTerms,
@@ -293,15 +299,17 @@ def _size(
     if terms:
         minimum = max(minimum, terms.rules.min_order_usd, multiplier * terms.rules.min_collateral_usd)
     intended = min(request * multiplier if risk_pct is None else request, cap, cash_cap)
-    if intended < minimum:
+    if intended <= 0 or intended < minimum - MIN_ORDER_TOLERANCE_USD:
         return 0, "reserve" if cash_cap < min(request, cap, minimum) else "min_order"
-    if liquid_cap < intended and (cost.participation_policy == "reject" or liquid_cap < minimum):
+    if liquid_cap < intended and (
+        cost.participation_policy == "reject" or liquid_cap < minimum - MIN_ORDER_TOLERANCE_USD
+    ):
         return 0, "participation"
     notional = min(intended, liquid_cap)
     shares = notional / raw
     if not capital.fractional_assumed:
         shares = floor(shares / share_unit) * share_unit
-    if shares * raw < minimum - 1e-12:
+    if shares <= 0 or shares * raw < minimum - MIN_ORDER_TOLERANCE_USD:
         return 0, "min_order"
     if max_cost_to_reward is not None and not fill_economics_ok(
         raw, bracket.stop, bracket.target, shares * raw, cost, direction, max_cost_to_reward

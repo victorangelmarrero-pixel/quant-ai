@@ -347,3 +347,17 @@ def test_next_open_can_differ_from_signal_close():
     assert result.audit[0].at == buy.at
     assert result.audit[0].action == "order"
     assert buy.phase == "open"
+
+
+@pytest.mark.parametrize(("requested", "filled"), [(1, True), (1 - 1e-8, False)])
+def test_risk_replay_fractional_minimum_accepts_only_dollar_roundoff(requested, filled):
+    from quant_ai.risk import RiskEngine, Style
+
+    quiet = (20.05, 20.05, 20.05, 20.05, 0)
+    result = simulate(
+        [quiet] * 30 + [(*quiet[:4], 1), quiet],
+        position_usd=requested,
+        risk_engine=RiskEngine(None, costs=CostModel(crypto=free)),
+        risk_assumed_edges={Style.DAY: 300},
+    )
+    assert bool(result.fills) is filled, result.rejections

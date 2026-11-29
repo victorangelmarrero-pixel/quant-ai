@@ -6,7 +6,13 @@ from math import floor, isfinite
 from pathlib import Path
 
 from quant_ai.backtest.carry import planned_carry_fraction
-from quant_ai.backtest.costs import AssetCosts, CostModel, fill_economics_ok, stop_budget_notional
+from quant_ai.backtest.costs import (
+    MIN_ORDER_TOLERANCE_USD,
+    AssetCosts,
+    CostModel,
+    fill_economics_ok,
+    stop_budget_notional,
+)
 from quant_ai.backtest.leverage_math import liquidation_price, stop_within_liquidation_buffer
 from quant_ai.config import INSTRUMENT_RULES, LeverageConfig, PortfolioConfig
 from quant_ai.data.calendar import age_in_bars, bar_end, expected_bar_starts
@@ -407,7 +413,9 @@ class RiskEngine:
             if rounded < notional:
                 reductions.append("whole_share_rounding")
             notional = rounded
-        if notional < minimum_notional(order, cost, self.config, leverage):
+        if notional <= 0 or (
+            notional < minimum_notional(order, cost, self.config, leverage) - MIN_ORDER_TOLERANCE_USD
+        ):
             return rejected(*reductions, "min_order")
         if opposite - (order.side * net + notional) > equity * limits.net_exposure + 1e-9:
             return rejected(*reductions, "net_exposure_still_exceeded")

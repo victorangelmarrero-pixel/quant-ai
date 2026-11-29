@@ -315,3 +315,17 @@ def test_profiles_nest_and_aggressive_is_the_research_default():
     ]
     assert amounts[0] < amounts[1] < amounts[2]
     assert CostModel().crypto.half_spread_bps == 15
+
+
+@pytest.mark.parametrize(("requested", "filled"), [(1, True), (1 - 1e-8, False)])
+def test_fractional_minimum_accepts_only_dollar_roundoff(requested, filled):
+    price = 20.05
+    order = GOOD.model_copy(
+        update={
+            "entry_ref": price,
+            "stop": 19,
+            "target": 24,
+            "collateral_usd": (requested / price) * price,
+        }
+    )
+    assert (RiskEngine(None).decide(order, FLAT, at=NOW).status != "rejected") is filled

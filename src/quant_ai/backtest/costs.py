@@ -72,6 +72,8 @@ def stop_budget_notional(raw, stop, budget, cost, direction=1, carry=0):
     return max(0, budget - fixed) * raw / (variable_per_share + raw * carry)
 
 
+# Absolute USD tolerance for minimum-order comparisons after fractional arithmetic.
+MIN_ORDER_TOLERANCE_USD = 1e-9
 DEFAULT_COST_TO_REWARD = 0.25
 
 
