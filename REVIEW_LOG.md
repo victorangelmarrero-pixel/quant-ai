@@ -289,3 +289,9 @@ Resume in Codex: codex resume 01a22862-7e0c-7321-8706-6dea72d7373a
 - Not done: no Claude substitute review (per instructions); no retry with guessed model names; global Codex config untouched.
 - To unblock: either set a model the ChatGPT account supports in `~/.codex/config.toml`, or name a model for `--model`. Then re-run the same audit prompt once.
 - Phase 4A audit findings: none yet (0 critical / 0 high / 0 medium / 0 low reported). The Phase 3 code remains UNREVIEWED by an independent reviewer.
+
+## Phase 6D research checkpoint
+
+- The archived ordinary longer-term momentum result in `data/reports/yahoo-evaluation/results.json` stopped after seven randomized replays. `src/quant_ai/backtest/validation.py` counted executions under the legacy `matched_trials` key. The reference scenario had one null exceedance, which implies a minimum Bonferroni-adjusted p of 0.20 for the fixed 1,799-draw plan. The new metadata exposes executed trials, realized trade counts, average commitment and stop reason while retaining the legacy key.
+- Coinbase snapshot validation inspects raw storage order so a sorting read cannot hide out-of-order rows. Its cross-timeframe test demonstrates one confirmed missing UTC daily bucket with a positive finer candle and one unresolved empty day.
+- Full tests, host launch limitations and the timing calibration result are documented in `docs/PHASE6D_HANDOFF.md`.

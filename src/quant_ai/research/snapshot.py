@@ -87,6 +87,17 @@ def _parquet_summary(path: Path) -> tuple[int, str | None, str | None]:
         )
 
 
+def _acquisition(source: Path, venue: str) -> dict:
+    path = source / "manifest.json"
+    if venue != "coinbase" or not path.exists():
+        return {}
+    return {
+        key: record
+        for key, record in json.loads(path.read_bytes())["series"].items()
+        if record.get("provider") == venue
+    }
+
+
 def create_snapshot(source: Path, venue: str, out: Path) -> dict:
     """Create a snapshot and publish its manifest only after the source checks pass."""
     source, out = source.resolve(), out.absolute()
@@ -94,6 +105,7 @@ def create_snapshot(source: Path, venue: str, out: Path) -> dict:
         raise FileExistsError(out)
     if out.resolve().is_relative_to(source / "ohlcv"):
         raise ValueError("snapshot destination must be outside the source Parquet tree")
+    acquisition = _acquisition(source, venue)
     originals = _source_inventory(source, venue)
     if not originals:
         raise ValueError(f"no Parquet files for venue {venue!r}")
@@ -124,11 +136,14 @@ def create_snapshot(source: Path, venue: str, out: Path) -> dict:
             _assert_unchanged(source, relative, original)
         if _source_inventory(source, venue) != originals:
             raise ValueError("source Parquet inventory changed during snapshot")
+        if _acquisition(source, venue) != acquisition:
+            raise ValueError("venue acquisition manifest changed during snapshot")
         manifest = {
             "version": 1,
             "venue": venue,
             "created_at": datetime.now(UTC).isoformat(),
             "files": files,
+            **({"acquisition": acquisition} if acquisition else {}),
         }
         (out / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     except BaseException:

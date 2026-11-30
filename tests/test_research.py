@@ -238,3 +238,28 @@ def test_cli_writes_reports_and_refuses_to_use_snapshot_catalog(tmp_path):
     result = cli("validate", "--snapshot", out, "--universe", tmp_path / "universe.toml", "--out", dest)
     assert result.returncode != 0
     assert "catalog" in result.stderr
+
+
+def test_coinbase_uses_utc_weekends_and_corroborates_gaps(tmp_path):
+    source, out = tmp_path / "source", tmp_path / "snap"
+    days = [utc(2026, 11, day, 0, 0) for day in [26, 29, 30]]
+    write_bars(source, days, venue="coinbase", symbol="BTC/USD")
+    hours = [utc(2026, 11, 27, 2, 0)]
+    write_bars(source, hours, venue="coinbase", symbol="BTC/USD", tf=Timeframe.H1)
+    snapshot.create_snapshot(source, "coinbase", out)
+    report = validate_snapshot(out, universe_file(tmp_path))
+    daily = next(row for row in report["series"] if row["timeframe"] == "1d")
+    assert daily["expected_bars"] == 5
+    assert daily["missing_bars"] == 2
+    assert daily["gap_evidence"]["confirmed_missing"] == 1
+    assert daily["gap_evidence"]["unresolved"] == 1
+    assert daily["gap_evidence"]["corroborated_no_trade"] == 0
+
+
+def test_timing_test_reports_tie_limited_resolution():
+    from quant_ai.research.phase6d import timing_scores
+
+    result = timing_scores([1, 0, 1, 0], [0.1, -0.1, 0.2, -0.2], 2)
+    assert result["nominal_resolution"] == 0.25
+    assert result["p_value"] == result["minimum_achievable_p"] == 0.5
+    assert result["adjusted_p_value"] == 1

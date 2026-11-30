@@ -1,4 +1,4 @@
-"""Describe Yahoo snapshot coverage and fitness for offline research."""
+"""Describe snapshot coverage and fitness for offline research."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from pyarrow.parquet import ParquetFile
 
 from quant_ai.data.calendar import NY, NYSE_START, expected_bar_starts
 from quant_ai.data.models import BAR_COLUMNS, AssetClass, Timeframe, load_watchlist
@@ -59,6 +60,11 @@ def _runs(positions: np.ndarray) -> list[np.ndarray]:
 
 def _calendar_grid(bars: pd.DataFrame, asset: AssetClass, tf: Timeframe):
     timestamps = pd.DatetimeIndex(bars["ts"].dropna().unique()).sort_values()
+    if not asset.is_us_session:
+        expected = (
+            expected_bar_starts(asset, tf, timestamps[0], timestamps[-1]) if len(timestamps) else timestamps
+        )
+        return expected, timestamps, 0
     supported_since = pd.Timestamp(datetime.combine(NYSE_START, time.min, tzinfo=NY)).tz_convert("UTC")
     supported = timestamps[timestamps >= supported_since]
     if not len(supported):
@@ -91,22 +97,25 @@ def _daily_extremes(daily: pd.DataFrame) -> list[dict]:
     return events
 
 
-def _grade(metrics: dict) -> tuple[str, list[str]]:
+def _grade(metrics: dict, calendar: str) -> tuple[str, list[str]]:
     failures, caveats = [], []
     if not metrics["rows"]:
         return "insufficient", ["No stored bars for the configured series."]
     for key, reason in (
         ("duplicate_ts", "duplicate timestamps"),
+        ("out_of_order_ts", "out-of-order timestamps"),
         ("invalid_ts_rows", "rows with missing timestamps"),
         ("ohlc_sanity_errors", "rows with non-finite or inconsistent OHLC"),
         ("zero_price_rows", "rows with zero prices"),
         ("negative_price_rows", "rows with negative prices"),
         ("invalid_volume_rows", "rows with non-finite or negative volume"),
     ):
-        if metrics[key]:
+        if metrics.get(key):
             failures.append(f"{metrics[key]} {reason}.")
+    if calendar == "UTC" and metrics["extra_bars"]:
+        failures.append(f"{metrics['extra_bars']} off-grid timestamps.")
     if not metrics["observed_bars"]:
-        failures.append("No bars match the supported NYSE grid.")
+        failures.append(f"No bars match the supported {calendar} grid.")
     study = metrics["study"]
     if not study["train_has_bar_pair"]:
         failures.append("The training period lacks a consecutive pair of valid positive-volume bars.")
@@ -116,8 +125,8 @@ def _grade(metrics: dict) -> tuple[str, list[str]]:
         capacity = study["final_test_trade_capacity"]
         failures.append(f"Final test can fit at most {capacity} two-bar trades. The minimum is 30.")
     for key, reason in (
-        ("missing_bars", "missing NYSE bars"),
-        ("extra_bars", "bars outside the expected NYSE grid"),
+        ("missing_bars", f"missing {calendar} bars"),
+        ("extra_bars", f"bars outside the expected {calendar} grid"),
         ("pre_calendar_bars", "unique bars before supported NYSE coverage"),
         ("stale_runs", "runs of at least three equal closes"),
         ("extreme_returns", "daily close-to-close moves above 25% in magnitude"),
@@ -131,10 +140,13 @@ def _grade(metrics: dict) -> tuple[str, list[str]]:
         return "insufficient", failures + caveats
     if caveats:
         return "usable with caveats", caveats
-    return "research-ready", ["Bars match the NYSE grid and pass the integrity and history screens."]
+    return "research-ready", [f"Bars match the {calendar} grid and pass the integrity and history screens."]
 
 
 def _series_metrics(bars: pd.DataFrame, asset: AssetClass, tf: Timeframe) -> dict:
+    out_of_order = int(bars["ts"].dropna().diff().lt(pd.Timedelta(0)).sum())
+    bars = bars.sort_values("ts", kind="stable") if out_of_order else bars
+    day_zone = NY if asset.is_us_session else "UTC"
     expected, supported, pre_calendar = _calendar_grid(bars, asset, tf)
     observed = expected.intersection(supported)
     missing = expected.difference(supported)
@@ -185,14 +197,15 @@ def _series_metrics(bars: pd.DataFrame, asset: AssetClass, tf: Timeframe) -> dic
         "rows": len(bars),
         "first_ts": _iso(timestamps.min()),
         "last_ts": _iso(timestamps.max()),
-        "expected_sessions": expected.tz_convert(NY).normalize().nunique(),
-        "observed_sessions": observed.tz_convert(NY).normalize().nunique(),
+        "expected_sessions": expected.tz_convert(day_zone).normalize().nunique(),
+        "observed_sessions": observed.tz_convert(day_zone).normalize().nunique(),
         "expected_bars": len(expected),
         "observed_bars": len(observed),
         "missing_bars": len(missing),
         "extra_bars": len(supported.difference(expected)),
         "longest_gap_bars": max(map(len, missing_runs), default=0),
         "pre_calendar_bars": pre_calendar,
+        "out_of_order_ts": out_of_order,
         "duplicate_ts": int((timestamps.notna() & timestamps.duplicated()).sum()),
         "invalid_ts_rows": int(timestamps.isna().sum()),
         "ohlc_sanity_errors": int((~sane_prices).sum()),
@@ -216,7 +229,7 @@ def _series_metrics(bars: pd.DataFrame, asset: AssetClass, tf: Timeframe) -> dic
             "history_too_short": not (train_has_pair and validation_has_pair and capacity >= MIN_TEST_TRADES),
         },
     }
-    metrics["grade"], metrics["reasons"] = _grade(metrics)
+    metrics["grade"], metrics["reasons"] = _grade(metrics, "NYSE" if asset.is_us_session else "UTC")
     metrics["usable_start"] = (
         _iso(expected[valid_positions[0]]) if metrics["grade"] != "insufficient" else None
     )
@@ -226,51 +239,99 @@ def _series_metrics(bars: pd.DataFrame, asset: AssetClass, tf: Timeframe) -> dic
 def validate_snapshot(root: Path, universe: Path) -> dict:
     """Read only verified snapshot bars through the catalog-free market store."""
     manifest = verify_snapshot(root)
-    if manifest["venue"] != "yahoo":
-        raise ValueError("validation requires a Yahoo snapshot")
+    venue = manifest["venue"]
+    if venue not in {"yahoo", "coinbase"}:
+        raise ValueError("validation requires a Yahoo or Coinbase snapshot")
+    crypto = venue == "coinbase"
+    acquisition = manifest.get("acquisition", {})
+    captured = pd.Timestamp(manifest["created_at"])
+    frames = {}
     store = MarketStore(root, read_only=True, initialize_catalog=False)
     configured = {}
     for item in load_watchlist(universe):
-        if item.provider == "yahoo":
-            if not item.asset_class.is_us_session:
-                raise ValueError(f"Yahoo validation expects a US session asset: {item.symbol}")
+        if item.provider == venue:
+            if item.asset_class.is_us_session == crypto:
+                raise ValueError(f"asset class does not match {venue}: {item.symbol}")
             for tf in item.timeframes:
                 key = item.symbol, tf
                 if key in configured:
-                    raise ValueError(f"duplicate Yahoo universe series: {item.symbol} {tf}")
+                    raise ValueError(f"duplicate {venue} universe series: {item.symbol} {tf}")
                 configured[key] = item
     series = []
     stored_paths = {entry["path"] for entry in manifest["files"]}
     by_path = {
-        store.path("yahoo", symbol, tf).relative_to(root).as_posix(): (symbol, tf)
-        for symbol, tf in configured
+        store.path(venue, symbol, tf).relative_to(root).as_posix(): (symbol, tf) for symbol, tf in configured
     }
     for path in sorted(stored_paths - by_path.keys()):
         relative = Path(path)
         if len(relative.parts) != 4:
-            raise ValueError(f"unexpected Yahoo series path: {path}")
+            raise ValueError(f"unexpected {venue} series path: {path}")
         symbol = bytes.fromhex(relative.parent.name.removeprefix("id-")).decode("utf-8")
         tf = Timeframe(relative.stem)
-        if store.path("yahoo", symbol, tf).relative_to(root) != relative:
-            raise ValueError(f"unexpected Yahoo series path: {path}")
+        if store.path(venue, symbol, tf).relative_to(root) != relative:
+            raise ValueError(f"unexpected {venue} series path: {path}")
         configured[symbol, tf] = None
 
     for (symbol, tf), item in sorted(configured.items()):
-        bars = store.read("yahoo", symbol, tf, columns=BAR_COLUMNS, relabel=False)
-        asset = item.asset_class if item else AssetClass.EQUITY
+        if crypto:
+            bars = coinbase_bars(store, symbol, tf)
+            frames[symbol, tf] = bars[["ts", "volume"]]
+        else:
+            bars = store.read(venue, symbol, tf, columns=BAR_COLUMNS, relabel=False)
+        asset = item.asset_class if item else AssetClass.CRYPTO if crypto else AssetClass.EQUITY
         metrics = _series_metrics(bars, asset, tf)
+        if crypto:
+            record = acquisition.get(f"coinbase|{symbol}|{tf.value}", {})
+            if record.get("rows") is not None and (
+                record["rows"] != len(bars)
+                or pd.Timestamp(record.get("first_timestamp")) != bars.ts.min()
+                or pd.Timestamp(record.get("last_timestamp")) != bars.ts.max()
+            ):
+                metrics["grade"] = "insufficient"
+                metrics["reasons"].append(
+                    "Stored row count or timestamp bounds disagree with acquisition manifest."
+                )
+            if record and record.get("status") != "complete":
+                metrics["grade"] = "insufficient"
+                metrics["reasons"].append("Acquisition did not mark this series complete.")
+            if bars.ts.max() + pd.Timedelta(seconds=tf.seconds) > captured:
+                metrics["grade"] = "insufficient"
+                metrics["reasons"].append("Snapshot contains a candle unfinished at capture time.")
+            if metrics["grade"] == "insufficient":
+                metrics["usable_start"] = None
+            metrics["acquisition"] = {
+                key: record.get(key)
+                for key in ("status", "completion_reason", "effective_start", "plan_end", "gaps", "errors")
+            }
         if item is None and metrics["grade"] != "insufficient":
             metrics["grade"] = "usable with caveats"
         if item is None:
-            metrics["reasons"].append("Series is absent from the Yahoo universe configuration.")
+            metrics["reasons"].append(f"Series is absent from the {venue} universe configuration.")
         etf_note = (
             ETF
             if item
             and ({"leveraged", "inverse"}.intersection(item.tags) or item.leverage_multiple is not None)
             else None
         )
-        series.append({"symbol": symbol, "timeframe": tf.value, "etf_note": etf_note, **metrics})
+        series.append(
+            {
+                "symbol": symbol,
+                "timeframe": tf.value,
+                "etf_note": etf_note,
+                "configured": item is not None,
+                **metrics,
+            }
+        )
 
+    if crypto:
+        for row in series:
+            tf = Timeframe(row["timeframe"])
+            bars = frames[row["symbol"], tf]
+            row["gap_evidence"] = _gap_evidence(
+                bars,
+                tf,
+                {other_tf: frame for (symbol, other_tf), frame in frames.items() if symbol == row["symbol"]},
+            )
     timeframes = {}
     for tf in sorted({row["timeframe"] for row in series}, key=lambda value: Timeframe(value).seconds):
         rows = [row for row in series if row["timeframe"] == tf]
@@ -283,11 +344,60 @@ def validate_snapshot(root: Path, universe: Path) -> dict:
     return {
         "venue": manifest["venue"],
         "snapshot_created_at": manifest["created_at"],
-        "price_basis_note": PRICE_BASIS,
+        "price_basis_note": "Coinbase USD spot OHLCV, with UTC bucket starts." if crypto else PRICE_BASIS,
         "survivorship_note": SURVIVORSHIP,
-        "calendar_note": CALENDAR,
+        "calendar_note": (
+            "UTC 24/7 grid between the first and last stored bars. Missing buckets may have no trades "
+            "or missing coverage. Positive finer candles corroborate missing data. Only a covering "
+            "zero-volume coarser candle corroborates no trades in the absence of conflicting finer data. "
+            "Everything else stays unresolved. Finer and coarser data are from the same provider."
+            if crypto
+            else CALENDAR
+        ),
         "diagnostics_note": DIAGNOSTICS,
         "study_note": STUDY,
         "timeframes": timeframes,
         "series": series,
+    }
+
+
+def coinbase_bars(store: MarketStore, symbol: str, tf: Timeframe) -> pd.DataFrame:
+    path = store.path("coinbase", symbol, tf)
+    if not path.exists():
+        return store.read("coinbase", symbol, tf, columns=BAR_COLUMNS, relabel=False)
+    with ParquetFile(path) as source:
+        bars = source.read(columns=BAR_COLUMNS).to_pandas()
+    if not isinstance(bars.ts.dtype, pd.DatetimeTZDtype) or str(bars.ts.dt.tz) != "UTC":
+        raise ValueError(f"Coinbase ts must be stored as a UTC timestamp: {path}")
+    return bars
+
+
+def _gap_evidence(bars, tf, frames):
+    expected, observed, _ = _calendar_grid(bars, AssetClass.CRYPTO, tf)
+    missing = expected.difference(observed)
+    positive = np.zeros(len(missing), dtype=bool)
+    zero = np.zeros(len(missing), dtype=bool)
+    step = f"{tf.seconds}s"
+    for other, frame in frames.items():
+        if other == tf or not len(missing):
+            continue
+        other_step = f"{other.seconds}s"
+        valid = (
+            frame.ts.notna()
+            & frame.ts.eq(frame.ts.dt.floor(other_step))
+            & ~frame.ts.duplicated(keep=False)
+            & np.isfinite(frame.volume)
+        )
+        if other.seconds < tf.seconds:
+            present = frame.loc[valid & frame.volume.gt(0), "ts"].dt.floor(step)
+            positive |= missing.isin(present)
+        else:
+            absent = frame.loc[valid & frame.volume.eq(0), "ts"]
+            zero |= missing.floor(other_step).isin(absent)
+    return {
+        "confirmed_missing": int(positive.sum()),
+        "corroborated_no_trade": int((zero & ~positive).sum()),
+        "unresolved": int((~zero & ~positive).sum()),
+        "first_gap": _iso(missing[0]) if len(missing) else None,
+        "last_gap": _iso(missing[-1]) if len(missing) else None,
     }

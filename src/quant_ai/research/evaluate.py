@@ -11,6 +11,7 @@ from datetime import date, datetime
 from functools import cached_property
 from math import ceil
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import perf_counter
 
 import numpy as np
@@ -21,7 +22,7 @@ from quant_ai.anomaly.detectors import RegimeTransition
 from quant_ai.backtest import HISTORICAL, NO_CLAIM
 from quant_ai.backtest.anomaly_validation import validate_anomalies
 from quant_ai.backtest.costs import DEFAULT_COST_TO_REWARD, AssetCosts, CostModel
-from quant_ai.backtest.engine import SPLIT_ADJUSTED, MarketSeries, run_backtest
+from quant_ai.backtest.engine import RAW, SPLIT_ADJUSTED, MarketSeries, run_backtest
 from quant_ai.backtest.metrics import drawdown, return_clock, summarize, trade_metrics
 from quant_ai.backtest.validation import (
     _buy_hold,
@@ -33,11 +34,20 @@ from quant_ai.backtest.validation import (
     walk_forward_windows,
 )
 from quant_ai.config import CapitalConfig
-from quant_ai.data.calendar import NY, bar_end_times
+from quant_ai.data.calendar import NY, bar_end_times, expected_bar_starts
 from quant_ai.data.models import BAR_COLUMNS, AssetClass, Timeframe, load_watchlist
 from quant_ai.data.store import MarketStore
+from quant_ai.research import phase6d
 from quant_ai.research.snapshot import MANIFEST, verify_snapshot
-from quant_ai.research.validation import CALENDAR, ETF, PRICE_BASIS, SURVIVORSHIP, _series_metrics
+from quant_ai.research.validation import (
+    CALENDAR,
+    ETF,
+    PRICE_BASIS,
+    SURVIVORSHIP,
+    _series_metrics,
+    coinbase_bars,
+    validate_snapshot,
+)
 from quant_ai.scanner.config import ScannerConfig
 from quant_ai.strategies import default_strategies
 
@@ -307,14 +317,14 @@ class PreparedStrategy:
         return cache
 
 
-def _scaled_costs(scale):
+def _scaled_costs(scale, costs=COSTS):
     friction = ("half_spread_bps", "slippage_bps", "fee_bps", "commission_usd")
     return CostModel(
         **{
             asset: AssetCosts.model_validate(
                 model.model_dump() | {key: getattr(model, key) * scale for key in friction}
             )
-            for asset, model in COSTS
+            for asset, model in costs
         }
     )
 
@@ -405,14 +415,20 @@ def _describe(result, start, end):
 
 def _clusters(result):
     marked, _, coverage = return_clock(result)
-    closes = marked.groupby(marked.index.tz_convert(NY).normalize()).last() if len(marked) else marked
+    crypto = result.asset_classes == (AssetClass.CRYPTO,)
+    zone = "UTC" if crypto else NY
+    # Completed closes at UTC midnight belong to the day whose candle just ended.
+    offset = pd.Timedelta(microseconds=1) if crypto else pd.Timedelta(0)
+    closes = (
+        marked.groupby((marked.index.tz_convert(zone) - offset).normalize()).last() if len(marked) else marked
+    )
     path = np.r_[result.starting_capital, closes.to_numpy()]
     returns = np.divide(np.diff(path), path[:-1], out=np.zeros(len(closes)), where=path[:-1] > 0)
     dollars = pd.Series(0.0, index=closes.index)
     counts = pd.Series(0, index=closes.index)
     independent, prior_end, used_sessions = 0, None, set()
     for trade in sorted(result.trades, key=lambda trade: (trade.exit_at, trade.entry_at, trade.symbol)):
-        session = pd.Timestamp(trade.exit_at).tz_convert(NY).normalize()
+        session = (pd.Timestamp(trade.exit_at).tz_convert(zone) - offset).normalize()
         if session in dollars:
             dollars.at[session] += trade.net_pnl
             counts.at[session] += 1
@@ -461,10 +477,11 @@ def _replay(cell, strategy, hold, start, end, *, scale=1.0, delay=0, amount=None
     )
     options = {
         "label": HISTORICAL,
-        "costs": _scaled_costs(scale),
+        "costs": _scaled_costs(scale, cell.costs),
         "position_usd": POSITION,
         "max_holding_bars": hold,
         "flat_by_session_close": cell.flat,
+        **({"exit_policy": cell.exit_policy} if cell.exit_policy is not None else {}),
     }
     capital = CAPITAL if amount is None else CAPITAL.model_copy(update={"starting_capital_usd": amount})
     result = run_backtest(
@@ -489,6 +506,9 @@ class Cell:
     holds: tuple[int, ...]
     flat: bool
     quick: bool
+    costs: CostModel = COSTS
+    exit_policy: object = None
+    trading_clock: pd.DatetimeIndex | None = None
 
     @cached_property
     def markets(self):
@@ -496,10 +516,22 @@ class Cell:
 
     @cached_property
     def times(self):
+        if self.trading_clock is not None:
+            return self.trading_clock
+        if len(self.series) == 1 and self.markets[0].asset_class == AssetClass.CRYPTO:
+            (source,) = self.series.values()
+            return expected_bar_starts(
+                AssetClass.CRYPTO, self.timeframe, source.ends.iloc[0], source.ends.iloc[-1]
+            )
         return pd.DatetimeIndex(sorted({time for source in self.series.values() for time in source.ends}))
 
     def through(self, end):
-        return replace(self, series={symbol: source.through(end) for symbol, source in self.series.items()})
+        truncated = replace(
+            self, series={symbol: source.through(end) for symbol, source in self.series.items()}
+        )
+        if self.markets[0].asset_class == AssetClass.CRYPTO:
+            truncated.__dict__["times"] = self.times[self.times <= end]
+        return truncated
 
     @property
     def purge(self):
@@ -574,6 +606,8 @@ def _evaluate_strategy(cell, candidates):
     selected = PreparedStrategy(selected.strategy, cell.series)
     actual, deadlines, options = _replay(cell, selected, hold, start, end)
     final_test = _describe(actual, start, end)
+    final_test["trade_ledger"] = [asdict(trade) for trade in actual.trades]
+    final_test["equity_curve"] = [{"at": mark.at, "equity": mark.equity} for mark in actual.ledger]
     stresses = []
     for scale, delay in [*((scale, 0) for scale in SCALES), (1.0, 1)]:
         stressed = (
@@ -629,6 +663,7 @@ def _claim(row, evidence, trial_count, quick):
         and bootstrap["independent_trade_episodes"] >= MIN_INDEPENDENT
     )
     base_trials = 3 if quick else RANDOM_DESCRIPTIVE_TRIALS
+    target = max(base_trials, ceil(trial_count / ALPHA) - 1) if gate_eligible else base_trials
     random = _random_benchmark(
         cell.markets,
         selected,
@@ -636,7 +671,7 @@ def _claim(row, evidence, trial_count, quick):
         test["start"],
         test["end"],
         seed=SEED,
-        trials=max(base_trials, ceil(trial_count / ALPHA) - 1) if gate_eligible else base_trials,
+        trials=target,
         capital=CAPITAL,
         deadlines=deadlines,
         engine_options=options,
@@ -671,7 +706,7 @@ def _claim(row, evidence, trial_count, quick):
 
 
 def _benchmarks(cell, markets, start, end):
-    base = {"label": HISTORICAL, "costs": COSTS}
+    base = {"label": HISTORICAL, "costs": cell.costs}
 
     def hold(market, amount):
         capital = CAPITAL.model_copy(update={"starting_capital_usd": amount})
@@ -692,11 +727,11 @@ def _benchmarks(cell, markets, start, end):
     }
 
 
-def _anomalies(markets, quick):
+def _anomalies(markets, quick, costs=COSTS):
     result = validate_anomalies(
         markets,
         scanner=SCANNER,
-        costs=COSTS,
+        costs=costs,
         horizons=(ANOMALY_HOLD,),
         entry_delays=ANOMALY_DELAYS,
         q=ALPHA,
@@ -756,12 +791,16 @@ def _minute_history(grades, minute_times):
     return output
 
 
-def run_evaluation(root, *, symbols=None, quick=False, styles=None):
+def run_evaluation(root, *, symbols=None, quick=False, styles=None, checkpoint=None):
     started = perf_counter()
     root = root.resolve()
     manifest = verify_snapshot(root)
+    if manifest["venue"] == "coinbase":
+        if symbols or styles:
+            raise ValueError("Coinbase evaluation uses the frozen Phase 6D universe and styles")
+        return _run_coinbase(root, manifest, quick, started, checkpoint)
     if manifest["venue"] != "yahoo":
-        raise ValueError("evaluation requires a Yahoo snapshot")
+        raise ValueError("evaluation requires a Yahoo or Coinbase snapshot")
     manifest_hash = hashlib.sha256((root / MANIFEST).read_bytes()).hexdigest()
     markets, grades, minute_times = _market_data(root, manifest)
     selected_symbols = set(symbols or ())
@@ -858,6 +897,239 @@ def run_evaluation(root, *, symbols=None, quick=False, styles=None):
     return result
 
 
+def coinbase_costs(registered):
+    bps = registered["cost_per_side_bps"]
+    return COSTS.model_copy(
+        update={
+            "crypto": AssetCosts(
+                fee_bps=bps["fee"], half_spread_bps=bps["half_spread"], slippage_bps=bps["slippage"]
+            )
+        }
+    )
+
+
+def coinbase_markets(root, quick, *, timeframes=PRIMARY):
+    validated = validate_snapshot(root, REPO / "config/universe.toml")
+    store = MarketStore(root, read_only=True, initialize_catalog=False)
+    prepared, grades = {}, []
+    for row in validated["series"]:
+        symbol, tf = row["symbol"], Timeframe(row["timeframe"])
+        grade = {
+            "symbol": symbol,
+            "timeframe": tf,
+            "asset_class": AssetClass.CRYPTO,
+            "cohort": "spot",
+            "grade": row["grade"],
+            "reasons": row["reasons"],
+            "bars": row["rows"],
+            "sessions": row["observed_sessions"],
+            "start": row["first_ts"],
+            "end": row["last_ts"],
+        }
+        grades.append(grade)
+        if (
+            row["configured"]
+            and tf in timeframes
+            and row["grade"] in ACCEPTED_GRADES
+            and (not quick or symbol == "BTC/USD")
+        ):
+            bars = coinbase_bars(store, symbol, tf)
+            prepared[symbol, tf] = PreparedSeries(
+                MarketSeries(symbol, AssetClass.CRYPTO, tf, bars, price_basis=RAW)
+            )
+    return prepared, grades
+
+
+def _checkpoint_key(snapshot_hash, quick):
+    digest = hashlib.sha256(f"{snapshot_hash}:{phase6d.PROTOCOL_HASH}:{quick}".encode())
+    paths = sorted((REPO / "src/quant_ai").rglob("*.py"))
+    for path in [p for p in paths if "phase7" not in p.relative_to(REPO).parts] + [
+        REPO / "config/universe.toml"
+    ]:
+        digest.update(path.relative_to(REPO).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _save_checkpoint(path, data):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(results_json(data))
+            handle.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _planned_strategy_trials(cells, groups):
+    count = 0
+    for cell, _ in cells:
+        n = len(cell.times)
+        train, validation, final = chronological_split(n, cell.purge, FRACTIONS)
+        if not (train and validation and final):
+            continue
+        fold_count = sum(
+            1
+            for _ in walk_forward_windows(
+                validation.stop, max(1, n * 4 // 10), max(1, n * 15 // 100), cell.purge, anchored=True
+            )
+        )
+        count += (1 + fold_count) * sum(
+            min(2, len(candidates) * len(cell.holds)) if cell.quick else len(candidates) * len(cell.holds)
+            for candidates in groups
+        )
+    return count
+
+
+def _market_regimes(daily, start, end):
+    closes = daily.market.bars.close.set_axis(pd.DatetimeIndex(daily.ends)).loc[start:end]
+    regimes = {}
+    for year, values in closes.groupby((closes.index - pd.Timedelta(microseconds=1)).year):
+        if len(values) > 1:
+            move = float(values.iloc[-1] / values.iloc[0] - 1)
+            regimes[str(year)] = {
+                "price_return": move,
+                "direction": "bull" if move > 0 else "bear" if move < 0 else "flat",
+                "bars": len(values),
+            }
+    return regimes
+
+
+def _run_coinbase(root, manifest, quick, started, checkpoint):
+    from quant_ai.backtest.adaptive_exits import TrailingATR
+
+    registered = phase6d.protocol()
+    if registered["upstream_evaluation_sha256"] != PROTOCOL_HASH:
+        raise ValueError("upstream evaluation protocol changed")
+    calibration = phase6d.synthetic_calibration()
+    costs = coinbase_costs(registered)
+    prepared, grades = coinbase_markets(root, quick)
+    load_time = perf_counter() - started
+    cells = []
+    policies = (("fixed", None),) if quick else (("fixed", None), ("trailing_atr", TrailingATR()))
+    for style, raw_tf, holds in registered["styles"]:
+        if quick and style != "swing":
+            continue
+        tf = Timeframe(raw_tf)
+        for (symbol, source_tf), source in prepared.items():
+            if source_tf == tf:
+                cells.extend(
+                    (
+                        Cell(style, symbol, tf, {symbol: source}, tuple(holds), False, quick, costs, policy),
+                        name,
+                    )
+                    for name, policy in policies
+                )
+    groups = CANDIDATES[:1] if quick else CANDIDATES
+    account_symbols = sum(tf == Timeframe.D1 for _, tf in prepared)
+    reserved = account_symbols * (10_000 + 2 * sum(map(len, CANDIDATES)) + 2)
+    family = _planned_strategy_trials(cells, groups) + reserved
+    snapshot_hash = hashlib.sha256((root / MANIFEST).read_bytes()).hexdigest()
+    progress = {"key": _checkpoint_key(snapshot_hash, quick), "cells": {}}
+    if checkpoint is not None and checkpoint.exists():
+        stored = json.loads(checkpoint.read_bytes())
+        if stored["key"] != progress["key"]:
+            raise ValueError("Coinbase checkpoint inputs changed. Use a new output directory.")
+        progress = stored
+    rows, benchmarks, skipped = [], {}, []
+    for cell, exit_name in cells:
+        key = f"{cell.style}/{cell.cohort}"
+        cell_key = f"{key}/{exit_name}"
+        if cell_key not in progress["cells"]:
+            finished = {"rows": [], "skipped": [], "benchmark": None}
+            for candidates in groups:
+                evaluated = _evaluate_strategy(cell, candidates)
+                if evaluated is None:
+                    finished["skipped"].append(
+                        {
+                            "style": cell.style,
+                            "cohort": cell.cohort,
+                            "strategy": candidates[0].name,
+                            "exit_policy": exit_name,
+                            "reason": "empty purged windows",
+                        }
+                    )
+                    continue
+                row, actual = evaluated
+                row["exit_policy"] = exit_name
+                _claim(row, actual, family, quick)
+                test = row["final_test"]
+                if (daily := prepared.get((cell.cohort, Timeframe.D1))) is not None:
+                    test["market_regimes"] = _market_regimes(daily, test["start"], test["end"])
+                row["timing_attribution"] = (
+                    phase6d.timing_attribution(actual[2], cell.markets, family=family)
+                    if calibration["passed"]
+                    else {"status": "withheld: synthetic timing power below frozen minimum", "p_value": None}
+                )
+                finished["rows"].append(row)
+            if finished["rows"] and key not in benchmarks:
+                test = finished["rows"][0]["final_test"]
+                finished["benchmark"] = _benchmarks(cell, {}, test["start"], test["end"])
+            progress["cells"][cell_key] = finished
+            if checkpoint is not None:
+                _save_checkpoint(checkpoint, progress)
+            print(f"Completed {cell_key}.", flush=True)
+        finished = progress["cells"][cell_key]
+        rows.extend(finished["rows"])
+        skipped.extend(finished["skipped"])
+        if finished["benchmark"] is not None:
+            benchmarks[key] = finished["benchmark"]
+    trials = sum(len(row["selection"]["trials"]) for row in rows)
+    folds = sum(len(fold["selection"]["trials"]) for row in rows for fold in row["walk_forward"]["folds"])
+    strategy_time = perf_counter() - started - load_time
+    if "anomalies" not in progress:
+        progress["anomalies"] = _anomalies([source.market for source in prepared.values()], quick, costs)
+        if checkpoint is not None:
+            _save_checkpoint(checkpoint, progress)
+    anomalies = progress["anomalies"]
+    return {
+        "schema_version": 1,
+        "venue": "coinbase",
+        "protocol": registered,
+        "protocol_hash": phase6d.PROTOCOL_HASH,
+        "snapshot_manifest_hash": snapshot_hash,
+        "snapshot_created_at": manifest["created_at"],
+        **_code_provenance(),
+        "quick": quick,
+        "symbol_filter": ["BTC/USD"] if quick else [],
+        "claim": NO_CLAIM
+        if all(row["final_test"]["claim"]["verdict"] == NO_CLAIM for row in rows)
+        else "One or more strategy cells passed all final-test gates",
+        "universe": grades,
+        "skipped": skipped,
+        "trial_count": trials + folds,
+        "development_trial_count": trials,
+        "walk_forward_trial_count": folds,
+        "strategy_family_trial_count": family,
+        "reserved_account_hypotheses": reserved,
+        "strategies": rows,
+        "benchmarks": benchmarks,
+        "insufficient_sample": [
+            {
+                "timeframe": tf,
+                "status": "NOT TESTED",
+                "reason": "Outside the frozen strategy timeframe matrix",
+            }
+            for tf in SHORT_HISTORY
+        ],
+        "anomalies": anomalies,
+        "timing_calibration": calibration,
+        "limitations": [
+            SURVIVORSHIP,
+            "Fees, spreads and slippage are modeled assumptions. No archived quotes or fee-tier records.",
+            "USD spot, 1x, no financing. No standalone breakout strategy.",
+            "Annual market directions are ex-post descriptions of the completed final-test price path.",
+        ],
+        "timings_seconds": {
+            "snapshot": load_time,
+            "strategy_total": strategy_time,
+            "anomalies": perf_counter() - started - load_time - strategy_time,
+            "total": perf_counter() - started,
+        },
+    }
+
+
 def output_directory(root, out):
     allowed = Path.cwd() / "data" / "reports"
     destination = out.resolve()
@@ -872,17 +1144,19 @@ def output_directory(root, out):
     return destination
 
 
-def protocol_markdown():
+def protocol_markdown(registered=None):
+    details = protocol() if registered is None else registered
+    crypto = details.get("venue") == "coinbase"
     return "\n".join(
         (
-            "# Yahoo snapshot strategy evaluation",
+            f"# {'Coinbase' if crypto else 'Yahoo'} snapshot strategy evaluation",
             "",
             "## Pre-registered protocol",
             "",
-            f"Protocol SHA-256 `{PROTOCOL_HASH}`.",
+            f"Protocol SHA-256 `{phase6d.PROTOCOL_HASH if crypto else PROTOCOL_HASH}`.",
             "",
             "```json",
-            json.dumps(protocol(), indent=2),
+            json.dumps(details, indent=2),
             "```",
             "",
         )
@@ -927,7 +1201,7 @@ _METRIC_HEAD = (
 
 def report_markdown(report):
     lines = [
-        protocol_markdown(),
+        protocol_markdown(report["protocol"]),
         "## Strategy results",
         "",
         f"**{report['claim']}**",
@@ -943,7 +1217,8 @@ def report_markdown(report):
         f"Fold grid trials {report['walk_forward_trial_count']}. "
         f"Multiplicity family size {report['strategy_family_trial_count']}.",
         "Turnover is raw buy and sell notional divided by opening equity. "
-        "Regime trades are assigned by NYSE exit year and regime portfolio returns use marked equity.",
+        "Regime trades and marked returns are grouped by exit or mark year. "
+        "Coinbase annual market direction is reported separately in JSON.",
         "",
         f"| Cohort | Style | Strategy | {_METRIC_HEAD} |",
         "| " + " | ".join(["---"] * 12) + " |",
@@ -957,7 +1232,8 @@ def report_markdown(report):
         lines.extend(
             (
                 "",
-                f"### {row['cohort']} · {row['style']} · {row['strategy']}",
+                f"### {row['cohort']} · {row['style']} · {row['strategy']}"
+                + (f" · {row['exit_policy']}" if "exit_policy" in row else ""),
                 "",
                 f"Final test {test['start']} to {test['end']}. **{test['claim']['verdict']}**.",
                 f"Purged {row['purge_bars']} bars between selection and evaluation windows.",
@@ -1037,6 +1313,8 @@ def report_markdown(report):
                 f"- {row['timeframe']} has at most {row['max_snapshot_sessions']} sessions in any series. "
                 f"The unpurged final slice spans {row['max_final_test_independent_sessions']} sessions. "
                 f"{row['reason']}"
+                if "max_snapshot_sessions" in row
+                else f"- {row['timeframe']}. {row['reason']}"
                 for row in report["insufficient_sample"]
             ),
             "",

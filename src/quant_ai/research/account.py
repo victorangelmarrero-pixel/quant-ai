@@ -42,7 +42,7 @@ from quant_ai.backtest.validation import (
 )
 from quant_ai.config import INSTRUMENT_RULES, LeverageConfig, PortfolioConfig
 from quant_ai.data.calendar import NY
-from quant_ai.data.models import Timeframe
+from quant_ai.data.models import AssetClass, Timeframe
 from quant_ai.research import evaluate as protocol
 from quant_ai.research.snapshot import MANIFEST, verify_snapshot
 from quant_ai.risk import EdgeEvidence, EvidenceStatus, RiskEngine
@@ -162,8 +162,10 @@ def _resampled_minima(returns, horizon, samples, *, adverse=None, liquidations=N
     return np.minimum(closes, previous * adverse[indices]).min(axis=1), liquidations[indices].any(axis=1)
 
 
-def period_distribution(path, *, initial=BASE, samples=protocol.SAMPLES, segment_lengths=None):
-    """Use NYSE session closes and retain partial ISO weeks and calendar months."""
+def period_distribution(
+    path, *, initial=BASE, samples=protocol.SAMPLES, segment_lengths=None, periods_per_year=252
+):
+    """Summarize completed closes and retain partial ISO weeks and calendar months."""
     index = path.index
     daily = _returns(path.to_numpy(), initial)
     iso = index.isocalendar()
@@ -176,7 +178,7 @@ def period_distribution(path, *, initial=BASE, samples=protocol.SAMPLES, segment
         starts = [i for a, b in zip(ends, ends[1:], strict=False) for i in range(a, b - protocol.BLOCK + 1)]
     loss = {}
     for years in (1, 3):
-        lows, _ = _resampled_minima(daily, years * 252, samples, circular=starts)
+        lows, _ = _resampled_minima(daily, years * periods_per_year, samples, circular=starts)
         loss[str(years)] = {
             str(pct): None
             if lows is None
@@ -218,7 +220,7 @@ def _execution_options(cell, strategy, hold, start, end):
         "max_holding_bars": hold,
         "entry_cutoffs": deadlines,
         "flat_by_session_close": cell.flat,
-        "costs": protocol.COSTS,
+        "costs": cell.costs,
         "label": HISTORICAL,
         "_feature_cache": strategy.cache(cell.markets, end),
     }
@@ -366,7 +368,7 @@ def _resimulate_grid_holdout(cell, strategy, hold, start, end, config):
         config=settings,
         seed=protocol.SEED,
         capital=_grid_capital(config),
-        costs=protocol.COSTS,
+        costs=cell.costs,
         instrument_type=config.instrument,
         multiplier=config.multiplier,
         position_usd=config.position_usd,
@@ -490,7 +492,9 @@ def _protocol_claim(
             options.pop(key, None)
         options["position_usd"] = position if position is not None else protocol.POSITION
         target = ceil(family_size / protocol.ALPHA) - 1
-        budget = min(target, RANDOM_TRIAL_BUDGET)
+        budget = (
+            target if cell.markets[0].asset_class == AssetClass.CRYPTO else min(target, RANDOM_TRIAL_BUDGET)
+        )
         random = _random_benchmark(
             cell.markets,
             prepared,
@@ -574,7 +578,6 @@ FORCED_ALLOCATION_LOOKBACK = 10
 
 def _clock(start, end):
     from quant_ai.data.calendar import expected_bar_starts
-    from quant_ai.data.models import AssetClass
 
     opens = expected_bar_starts(AssetClass.ETF, Timeframe.D1, start.normalize(), end)
     return opens.tz_convert(NY).tz_localize(None).normalize()
@@ -1121,11 +1124,21 @@ def _study_cells(markets, grades, quick):
     return grid, portfolio, daily
 
 
-def run_account(root, *, quick=False, hypothetical_margin=False):
+def run_account(
+    root, *, quick=False, hypothetical_margin=False, spy_snapshot=None, symbol=None, checkpoint=None
+):
     timers = {}
     started = perf_counter()
     root = root.resolve()
     manifest = verify_snapshot(root)
+    if manifest["venue"] == "coinbase":
+        from quant_ai.research.coinbase_account import run
+
+        if hypothetical_margin:
+            raise ValueError("Coinbase Phase 6D account supports cash spot only")
+        return run(root, manifest, spy_snapshot, quick=quick, symbol=symbol, checkpoint=checkpoint)
+    if spy_snapshot is not None or symbol is not None or checkpoint is not None:
+        raise ValueError("account --spy-snapshot and --symbol are Coinbase options")
     if manifest["venue"] != "yahoo":
         raise ValueError("account study requires a Yahoo snapshot")
     snapshot_hash = hashlib.sha256((root / MANIFEST).read_bytes()).hexdigest()
@@ -1246,13 +1259,13 @@ def run_account(root, *, quick=False, hypothetical_margin=False):
     return report
 
 
-def output_directory(root, out):
+def output_directory(root, out, *, resume=False):
     destination = protocol.output_directory(root, out)
     allowed = Path.cwd() / "data" / "reports"
     if destination.relative_to(allowed).parts[0].casefold() == "yahoo-evaluation":
         raise ValueError("the active Yahoo evaluation directory is reserved")
-    if destination.exists():
-        raise ValueError("account output must be a new directory")
+    if destination.exists() and (not resume or (destination / "results.json").exists()):
+        raise ValueError("account output must be new or an incomplete Coinbase checkpoint")
     return destination
 
 
@@ -1291,6 +1304,10 @@ def _configuration_label(config):
 
 
 def report_markdown(report):
+    if report.get("venue") == "coinbase":
+        from quant_ai.research.coinbase_account import report_markdown as coinbase_markdown
+
+        return coinbase_markdown(report)
     lines = [
         "# $100 account study",
         "",

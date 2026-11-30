@@ -373,7 +373,11 @@ def test_futile_random_baseline_cannot_pass_the_fixed_trial_test():
     stopped = _random_benchmark(
         [source], strategy, actual, start, end, **options, stop_if_p_exceeds=0.02, minimum_trials=3
     )
-    assert stopped["matched_trials"] == 3
+    assert stopped["matched_trials"] == stopped["executed_trials"] == 3
+    assert stopped["stopped_for_futility"]
+    assert stopped["minimum_achievable_p_value"] == 0.01
+    assert len(stopped["closed_trade_counts"]) == 3
+    assert len(stopped["average_commitment_usd"]) == 3
     assert stopped["net_returns"] == full["net_returns"][:3]
     assert stopped["p_value"] is None
     assert 0.02 < stopped["p_value_lower_bound"] <= full["p_value"]

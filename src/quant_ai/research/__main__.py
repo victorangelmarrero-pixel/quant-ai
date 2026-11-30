@@ -13,7 +13,7 @@ from quant_ai.research.validation import validate_snapshot
 
 def _markdown(report: dict) -> str:
     lines = [
-        "# Yahoo snapshot validation",
+        f"# {report['venue'].title()} snapshot validation",
         "",
         f"Snapshot created {report['snapshot_created_at']}.",
         "",
@@ -78,7 +78,9 @@ def main() -> None:
     snapshot.add_argument("--out", type=Path, required=True)
     verify = commands.add_parser("verify", help="check the Parquet inventory and SHA-256 digests")
     verify.add_argument("--snapshot", type=Path, required=True)
-    validate = commands.add_parser("validate", help="report coverage and quality of a Yahoo snapshot")
+    validate = commands.add_parser(
+        "validate", help="report coverage and quality of a Yahoo or Coinbase snapshot"
+    )
     validate.add_argument("--snapshot", type=Path, required=True)
     validate.add_argument("--universe", type=Path, required=True)
     validate.add_argument("--out", type=Path, required=True)
@@ -92,6 +94,16 @@ def main() -> None:
     account.add_argument("--out", type=Path, required=True)
     account.add_argument("--quick", action="store_true")
     account.add_argument("--hypothetical-margin", action="store_true")
+    account.add_argument("--spy-snapshot", type=Path)
+    account.add_argument("--symbol", help="Run one frozen Coinbase account sizing shard")
+    account.add_argument(
+        "--resume", action="store_true", help="Checkpoint a Coinbase account study per symbol"
+    )
+    diagnostic = commands.add_parser("yahoo-diagnostic", help="replay the exposed Yahoo momentum row")
+    diagnostic.add_argument("--snapshot", type=Path, required=True)
+    diagnostic.add_argument("--prior", type=Path, required=True)
+    diagnostic.add_argument("--out", type=Path, required=True)
+    diagnostic.add_argument("--quick", action="store_true")
     args = parser.parse_args()
 
     try:
@@ -112,42 +124,85 @@ def main() -> None:
 
             out = output_directory(args.snapshot, args.out)
             out.mkdir(parents=True, exist_ok=True)
-            _write_report(out / "report.md", protocol_markdown())
-            report = run_evaluation(args.snapshot, symbols=args.symbols, quick=args.quick)
-            _write_report(out / "results.json", results_json(report))
+            from quant_ai.research import phase6d
+
+            venue = json.loads((args.snapshot / MANIFEST).read_text(encoding="utf-8"))["venue"]
+            _write_report(
+                out / "report.md", protocol_markdown(phase6d.protocol() if venue == "coinbase" else None)
+            )
+            report = run_evaluation(
+                args.snapshot,
+                symbols=args.symbols,
+                quick=args.quick,
+                checkpoint=out / "checkpoint.json" if venue == "coinbase" else None,
+            )
+            result_json = results_json(report)
             _write_report(out / "report.md", report_markdown(report))
+            _write_report(out / "results.json", result_json)
             print(
                 f"{report['claim']} | {len(report['strategies'])} strategy cells | "
-                f"{report['strategy_family_trial_count']} grid trials | "
+                f"{report['trial_count']} grid trials | "
                 f"{report['anomalies']['family_size']} anomaly hypotheses | "
                 f"{report['timings_seconds']['total']:.2f}s | {out}"
             )
+        elif args.command == "yahoo-diagnostic":
+            from quant_ai.research.evaluate import output_directory, results_json
+            from quant_ai.research.yahoo_diagnostic import run
+
+            out = output_directory(args.snapshot, args.out)
+            if out.exists():
+                raise ValueError("diagnostic output must be a new directory")
+            report = run(args.snapshot, args.prior, quick=args.quick)
+            out.mkdir(parents=True, exist_ok=False)
+            _write_report(out / "results.json", results_json(report))
+            print(f"{report['label']} | {report['audit']['completed_trials']} stored null draws | {out}")
         elif args.command == "account":
             from quant_ai.research.account import output_directory, report_markdown, run_account
             from quant_ai.research.evaluate import results_json
 
-            out = output_directory(args.snapshot, args.out)
+            out = output_directory(args.snapshot, args.out, resume=args.resume)
+            if args.resume:
+                venue = json.loads((args.snapshot / MANIFEST).read_text(encoding="utf-8"))["venue"]
+                if venue != "coinbase":
+                    raise ValueError("--resume is supported for Coinbase account sizing")
+                out.mkdir(parents=True, exist_ok=True)
             report = run_account(
-                args.snapshot, quick=args.quick, hypothetical_margin=args.hypothetical_margin
+                args.snapshot,
+                quick=args.quick,
+                hypothetical_margin=args.hypothetical_margin,
+                spy_snapshot=args.spy_snapshot,
+                symbol=args.symbol,
+                checkpoint=out / "checkpoint.json" if args.resume else None,
             )
-            out.mkdir(parents=True, exist_ok=False)
-            _write_report(out / "results.json", results_json(report))
+            out.mkdir(parents=True, exist_ok=args.resume)
+            result_json = results_json(report)
             _write_report(out / "report.md", report_markdown(report))
-            cash = sum(
-                profile["final_test"]["risk_gated"]["cash_only"] for profile in report["profiles"].values()
-            )
-            hypothetical_trades = sum(
-                branch["trades"]
-                for profile in report["profiles"].values()
-                for name, branch in profile["final_test"].items()
-                if name.startswith("forced_participation")
-            )
-            print(
-                f"{report['claim']} | {report['grid_trial_count']} grid configurations | "
-                f"{cash}/{len(report['profiles'])} final-test profiles held cash | "
-                f"{hypothetical_trades} hypothetical final-test closed trades across scenarios | "
-                f"{report['timings_seconds']['total']:.2f}s | {out}"
-            )
+            _write_report(out / "results.json", result_json)
+            if report.get("venue") == "coinbase":
+                decisions = [cell["decision"] for cell in report["grid"].values() if "decision" in cell]
+                cash = sum(decision["cash_only"] for decision in decisions)
+                print(
+                    f"{report['claim']} | {report['grid_trial_count']} spot configurations | "
+                    f"{cash}/{len(decisions)} symbols held cash | "
+                    f"{report['timings_seconds']['total']:.2f}s | {out}"
+                )
+            else:
+                cash = sum(
+                    profile["final_test"]["risk_gated"]["cash_only"]
+                    for profile in report["profiles"].values()
+                )
+                hypothetical_trades = sum(
+                    branch["trades"]
+                    for profile in report["profiles"].values()
+                    for name, branch in profile["final_test"].items()
+                    if name.startswith("forced_participation")
+                )
+                print(
+                    f"{report['claim']} | {report['grid_trial_count']} grid configurations | "
+                    f"{cash}/{len(report['profiles'])} final-test profiles held cash | "
+                    f"{hypothetical_trades} hypothetical final-test closed trades across scenarios | "
+                    f"{report['timings_seconds']['total']:.2f}s | {out}"
+                )
         else:
             if args.out.suffix != ".json" or args.out.name.casefold() == MANIFEST:
                 raise ValueError("validation output must be a .json path distinct from the snapshot manifest")

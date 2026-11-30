@@ -1,0 +1,337 @@
+"""Replay immutable, completed hourly bars into isolated simulated accounts."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import pandas as pd
+
+from quant_ai.backtest import HISTORICAL
+from quant_ai.backtest.adaptive_exits import TrailingATR
+from quant_ai.backtest.costs import AssetCosts, CostModel
+from quant_ai.backtest.engine import RAW, MarketSeries, run_backtest
+from quant_ai.backtest.validation import parameter_grid
+from quant_ai.config import CapitalConfig, PortfolioConfig
+from quant_ai.data.models import BAR_COLUMNS, AssetClass, Timeframe
+from quant_ai.data.validation import row_integrity_mask
+from quant_ai.modes import TradingMode
+from quant_ai.risk import RiskEngine
+from quant_ai.strategies import default_strategies
+
+CAPITALS = (100, 250, 500, 1000, 5000)
+SYMBOLS = ("BTC/USD", "ETH/USD")
+HOUR = pd.Timedelta(hours=1)
+DURATION = 7 * pd.Timedelta(days=1)
+MAX_FEED_DELAY = pd.Timedelta(minutes=10)
+ASSUMED_EDGE_BPS = 500
+POSITION_FRACTION = 0.15
+HOLD = 7
+COSTS = CostModel(crypto=AssetCosts(fee_bps=60, half_spread_bps=15, slippage_bps=15, commission_usd=0.05))
+RISK_CONFIG = PortfolioConfig(profile="aggressive")
+
+
+@dataclass(frozen=True)
+class Variant:
+    name: str
+    strategy: object
+    trailing: bool = False
+
+
+def variants():
+    yield Variant("validated", None)
+    for strategy in default_strategies():
+        for number, candidate in enumerate(parameter_grid(strategy)[:2], start=1):
+            for trailing in (False, True):
+                exit_name = "trailing-atr" if trailing else "fixed"
+                yield Variant(f"{candidate.name}-{number}-{exit_name}", candidate, trailing)
+
+
+def _json(value):
+    return json.dumps(value, sort_keys=True, allow_nan=False, default=lambda item: item.isoformat())
+
+
+def write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(_json(payload) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def utc(value):
+    stamp = pd.Timestamp(value)
+    if stamp.tzinfo is None or pd.isna(stamp):
+        raise ValueError("paper clock requires timezone-aware timestamps")
+    return stamp.tz_convert("UTC")
+
+
+def load_markets(feed: Path, at):
+    sources = []
+    for symbol in SYMBOLS:
+        bars = pd.read_parquet(feed / f"{symbol.replace('/', '-')}.parquet", columns=BAR_COLUMNS)
+        if not isinstance(bars.ts.dtype, pd.DatetimeTZDtype) or str(bars.ts.dt.tz) != "UTC":
+            raise ValueError(f"{symbol} feed needs UTC bar starts")
+        if bars.ts.isna().any():
+            raise ValueError(f"{symbol} feed contains a null timestamp")
+        visible = bars.loc[bars.ts + HOUR <= at].reset_index(drop=True)
+        sources.append(MarketSeries(symbol, AssetClass.CRYPTO, Timeframe.H1, visible, price_basis=RAW))
+    return sources
+
+
+def _prefix_id(markets, through):
+    digest = hashlib.sha256()
+    for market in markets:
+        frame = market.bars.loc[market.bars.ts + HOUR <= through, BAR_COLUMNS]
+        digest.update(market.symbol.encode())
+        digest.update(pd.util.hash_pandas_object(frame, index=False).to_numpy().tobytes())
+    return digest.hexdigest()
+
+
+def _empty_book(identifier, capital, start, label):
+    timestamp = start.isoformat()
+    return {
+        "schema": 1,
+        "account_id": identifier,
+        "mode": "paper",
+        "label": label,
+        "created_at": timestamp,
+        "initial_usd": float(capital),
+        "cash": float(capital),
+        "cost_bps_per_side": 90.0,
+        "fixed_commission_usd_per_side": COSTS.crypto.commission_usd,
+        "contributions": [],
+        "positions": {},
+        "orders": [],
+        "fills": [],
+        "closed_trades": [],
+        "activity": [{"ts": timestamp, "event": "account_created", "detail": f"${capital} simulated"}],
+        "equity_history": [{"ts": timestamp, "equity": float(capital), "deposited": float(capital)}],
+    }
+
+
+def _paper_book(result, markets, book):
+    opened, pairs, fills = {}, {}, []
+    for fill in result.fills:
+        row = {
+            "ts": fill.at.isoformat(),
+            "symbol": fill.symbol,
+            "side": "long",
+            "qty": fill.shares,
+            "fill_price": fill.price,
+            "cost_usd": fill.costs,
+            "notional_usd": fill.shares * fill.raw_price,
+            "kind": "open" if fill.side == "buy" else "close",
+            "reason": fill.reason,
+            "phase": fill.phase,
+        }
+        fills.append(row)
+        if fill.side == "buy":
+            opened[fill.symbol] = fill
+        else:
+            entry = opened.pop(fill.symbol)
+            pairs[fill.symbol, entry.at, fill.at] = (entry, fill)
+    for trade in result.trades:
+        entry, exit_fill = pairs[trade.symbol, trade.entry_at, trade.exit_at]
+        book["closed_trades"].append(
+            {
+                "symbol": trade.symbol,
+                "side": "long",
+                "opened_at": trade.entry_at.isoformat(),
+                "closed_at": trade.exit_at.isoformat(),
+                "entry_price": entry.price,
+                "exit_price": exit_fill.price,
+                "qty": entry.shares,
+                "strategy": trade.strategy,
+                "open_rationale": entry.reason,
+                "close_reason": trade.exit_reason,
+                "leverage": 1,
+                "expected_entry_cost_usd": entry.costs,
+                "actual_exit_cost_usd": exit_fill.costs,
+                "financing_usd": 0.0,
+                "gross_pnl_usd": trade.gross_pnl,
+                "net_pnl_usd": trade.net_pnl,
+            }
+        )
+    close = {market.symbol: market.bars.close.iloc[-1] for market in markets}
+    for symbol, fill in opened.items():
+        book["positions"][symbol] = {
+            "side": "long",
+            "qty": fill.shares,
+            "avg_price": fill.price,
+            "margin_usd": fill.shares * fill.price,
+            "leverage": 1,
+            "stop": None,
+            "target": None,
+            "liquidation_price": None,
+            "opened_at": fill.at.isoformat(),
+            "price_ts": fill.at.isoformat(),
+            "strategy": book["strategy"],
+            "rationale": fill.reason,
+            "entry_cost_usd": fill.costs,
+            "financing_usd": 0.0,
+            "last_price": float(close[symbol]),
+        }
+    book["fills"] = fills
+    book["orders"] = [fill | {"status": "filled", "strategy": book["strategy"]} for fill in fills]
+    book["rejections"] = dict(result.rejections)
+    book["halted"] = result.halted
+    book["pending_symbols"] = list(result.pending_orders)
+    if result.ledger:
+        book["cash"] = result.ledger[-1].cash
+        history = {item["ts"]: item for item in book["equity_history"]}
+        for mark in result.ledger:
+            timestamp = mark.at.isoformat()
+            history[timestamp] = {"ts": timestamp, "equity": mark.equity, "deposited": book["initial_usd"]}
+        book["equity_history"] = list(history.values())
+    return book
+
+
+def _portfolio(market_data, variant, capital, start, at):
+    label = "VALIDATED GATE / SIMULATED" if variant.strategy is None else "EXPERIMENTAL / SIMULATED"
+    book = _empty_book(f"{variant.name}-{capital}", capital, start, label)
+    book["strategy"] = variant.name
+    if variant.strategy is None:
+        book["rejections"] = {"no_qualifying_validation_evidence": 1}
+        book["equity_history"] = [
+            {"ts": time.isoformat(), "equity": capital, "deposited": capital}
+            for time in pd.date_range(start, at, freq="h")
+        ]
+        return book
+    strategy = variant.strategy
+    risk = RiskEngine(None, config=RISK_CONFIG, costs=COSTS, mode=TradingMode.PAPER)
+    result = run_backtest(
+        market_data,
+        strategy,
+        as_of=at,
+        trade_start=start,
+        costs=COSTS,
+        capital=CapitalConfig(starting_capital_usd=capital, max_position_pct_of_equity=15),
+        risk_engine=risk,
+        position_usd=capital * POSITION_FRACTION,
+        max_holding_bars=HOLD,
+        risk_candidate_assumptions={
+            (strategy.name, m.symbol, m.timeframe): ASSUMED_EDGE_BPS for m in market_data
+        },
+        exit_policy=TrailingATR() if variant.trailing else None,
+        label=HISTORICAL,
+    )
+    if result.rejections.get("risk_journal_unavailable") or not result.ledger:
+        raise ValueError("risk journal or completed portfolio ledger unavailable")
+    return _paper_book(result, market_data, book)
+
+
+def _configuration(start, policies, simulations):
+    ids = {
+        "version": 1,
+        "start": start.isoformat(),
+        "symbols": SYMBOLS,
+        "capitals": CAPITALS,
+        "hold": HOLD,
+        "position_fraction": POSITION_FRACTION,
+        "assumed_experimental_edge_bps": ASSUMED_EDGE_BPS,
+        "costs": COSTS.model_dump(),
+        "risk": RISK_CONFIG.model_dump(mode="json"),
+        "variants": [
+            (v.name, v.trailing, v.strategy.params_dict() if v.strategy else None) for v in policies
+        ],
+        "simulated_clock": simulations,
+    }
+    return hashlib.sha256(_json(ids).encode()).hexdigest()
+
+
+def _check_markets(markets, start, at, warmup):
+    if tuple(market.symbol for market in markets) != SYMBOLS:
+        raise ValueError("shared market universe differs from policy")
+    first = start - max(30, warmup) * HOUR
+    required = pd.date_range(first, at - HOUR, freq="h")
+    for market in markets:
+        bars = market.bars
+        if bars.empty or bars.ts.iloc[-1] != at - HOUR:
+            raise ValueError(f"stale data for {market.symbol}")
+        if not required.isin(bars.ts).all():
+            raise ValueError(f"missing shared hourly coverage for {market.symbol}")
+        if not bars.ts.is_monotonic_increasing or bars.ts.duplicated().any():
+            raise ValueError(f"invalid timestamp ordering for {market.symbol}")
+        if not bars.ts.eq(bars.ts.dt.floor("h")).all() or not row_integrity_mask(bars).all():
+            raise ValueError(f"invalid OHLCV for {market.symbol}")
+
+
+def tick(root, markets, start, observed, switch, *, simulated=False):
+    """Advance exactly one completed tick and commit all portfolios together."""
+    start, observed = utc(start), utc(observed)
+    at = observed.floor("h")
+    state_path = root / "state.json"
+    try:
+        if switch() != "clear":
+            raise ValueError("paper kill switch engaged or unavailable")
+        if start != start.floor("h") or at <= start or at > start + DURATION:
+            raise ValueError("outside configured seven-day paper window")
+        policies = tuple(variants())
+        key = _configuration(start, policies, simulated)
+        prior = json.loads(state_path.read_bytes()) if state_path.exists() else None
+        last = utc(prior["as_of"]) if prior else start
+        if at > last and not simulated and observed - at > MAX_FEED_DELAY:
+            raise ValueError("completed bar exceeded the allowed arrival delay")
+        if prior and (prior["configuration"] != key or prior["input_sha256"] != _prefix_id(markets, last)):
+            raise ValueError("paper configuration or previously observed input changed")
+        if at not in {last, last + HOUR}:
+            raise ValueError("paper clock skipped a tick")
+        _check_markets(markets, start, at, max(v.strategy.warmup_bars for v in policies if v.strategy))
+        if prior and at == last:
+            state = prior
+        else:
+            books = [_portfolio(markets, v, capital, start, at) for v in policies for capital in CAPITALS]
+            if prior:
+                by_id = {book["account_id"]: book for book in prior["portfolios"]}
+                for book in books:
+                    previous = by_id[book["account_id"]]
+                    for field in ("fills", "closed_trades", "equity_history"):
+                        if book[field][: len(previous[field])] != previous[field]:
+                            raise ValueError(f"paper replay rewrote committed {field}")
+            state = {
+                "version": 1,
+                "configuration": key,
+                "start": start.isoformat(),
+                "as_of": at.isoformat(),
+                "simulated_clock": simulated,
+                "input_sha256": _prefix_id(markets, at),
+                "portfolios": books,
+            }
+            if switch() != "clear":
+                raise ValueError("paper kill switch changed before commit")
+            write_json(state_path, state)
+        for book in state["portfolios"]:
+            write_json(root / "portfolios" / f"{book['account_id']}.json", book)
+        write_json(
+            root / "health.json",
+            {
+                "status": "complete" if at == start + DURATION else "healthy",
+                "heartbeat": observed.isoformat(),
+                "as_of": at.isoformat(),
+                "portfolio_count": len(state["portfolios"]),
+                "simulated_clock": simulated,
+            },
+        )
+        return state
+    except Exception as exc:
+        write_json(
+            root / "health.json",
+            {
+                "status": "blocked",
+                "heartbeat": observed.isoformat(),
+                "reason": str(exc),
+                "simulated_clock": simulated,
+            },
+        )
+        raise

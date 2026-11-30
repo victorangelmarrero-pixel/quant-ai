@@ -272,17 +272,30 @@ def _random_benchmark(
     minimum_trials=1,
 ):
     """Shuffle entry timing. An optional futility stop uses the fixed-trial p-value lower bound."""
+    net_returns, counts, commitments = [], [], []
+    observed_metrics = summarize(actual)
     metadata = {
         "requested_trials": trials,
         "seed": seed,
         "assumption": "uniform eligible timing with fixed symbol signal counts and the same execution policy",
+        "minimum_achievable_p_value": 1 / (trials + 1),
+        "observed_closed_trades": len(actual.trades),
+        "observed_average_commitment_usd": observed_metrics["average_capital_committed"],
+        "net_returns": net_returns,
+        "closed_trade_counts": counts,
+        "average_commitment_usd": commitments,
     }
     if not actual.trades:
-        return metadata | {"p_value": None, "rank": None, "matched_trials": 0, "net_returns": []}
+        return metadata | {
+            "p_value": None,
+            "rank": None,
+            "matched_trials": 0,
+            "executed_trials": 0,
+            "stopped_for_futility": False,
+        }
     rng = np.random.default_rng(seed)
     sources = {market.symbol: market for market in markets}
-    observed = summarize(actual)["net_return"]
-    net_returns = []
+    observed = observed_metrics["net_return"]
     rank = 1
     for _ in range(trials):
         result = run_backtest(
@@ -294,7 +307,10 @@ def _random_benchmark(
             entry_cutoffs=deadlines,
             **engine_options,
         )
-        net_returns.append(summarize(result)["net_return"])
+        metrics = summarize(result)
+        net_returns.append(metrics["net_return"])
+        counts.append(len(result.trades))
+        commitments.append(metrics["average_capital_committed"])
         rank += net_returns[-1] >= observed - 1e-12
         if stop_if_p_exceeds is not None and minimum_trials <= len(net_returns) < trials:
             lower_bound = rank / (trials + 1)
@@ -303,14 +319,17 @@ def _random_benchmark(
                     "p_value": None,
                     "p_value_lower_bound": lower_bound,
                     "rank": None,
+                    "exceedances_so_far": rank - 1,
                     "matched_trials": len(net_returns),
-                    "net_returns": net_returns,
+                    "executed_trials": len(net_returns),
+                    "stopped_for_futility": True,
                 }
     return metadata | {
         "p_value": rank / (len(net_returns) + 1),
         "rank": rank,
         "matched_trials": len(net_returns),
-        "net_returns": net_returns,
+        "executed_trials": len(net_returns),
+        "stopped_for_futility": False,
     }
 
 

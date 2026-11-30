@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "venue": "coinbase",
+  "universe": "all configured Coinbase USD spot pairs with eligible snapshot history; no post-result exclusions",
+  "upstream_evaluation_sha256": "fddffb5bdf53faef1a0f6ba7f5dc4f6a73ee6bf2c2d54f54df23ba5b34805364",
+  "chronology": "independent chronological 60/20/20 windows for each symbol and timeframe on the expected UTC close grid; never select from final; existing purge, selection and anchored development walk-forward",
+  "styles": [["day", "1h", [7]], ["swing", "1d", [2, 10]], ["longer_term", "1d", [20, 120]]],
+  "day_policy": "seven-hour holding cap on the continuous market; positions may cross UTC midnight",
+  "strategies": "existing first two parameter candidates each for momentum, trend following and mean reversion with fixed and trailing ATR(2) exit variants counted separately; no standalone breakout strategy",
+  "minute_data": "validate 1m and 5m; untested as strategy timeframes",
+  "cost_per_side_bps": {"fee": 60, "half_spread": 15, "slippage": 15},
+  "spot": "long only, 1x, zero financing, default execution safety and $15 research position sizing unless account grid applies",
+  "anomalies": "existing discovery/holdout procedure, configured usable hourly and daily markets, same spot cost assumptions; separate registered anomaly family",
+  "regimes": "describe each symbol's annual first-to-last completed daily price direction within its test window; descriptive and ex post",
+  "inference": "keep existing bootstrap, gates, and Bonferroni over all strategy development and walk-forward grid trials; include account hypotheses as additional family members; circular timing diagnostic also Bonferroni-adjusted, never a replacement gate",
+  "timing_null": "rotate the observed capital-commitment fraction sequence on the completed return clock against equal-weight constituents already present at inception (one constituent for a per-symbol cell); rotate inside calendar years for the conditioned statistic using the same cyclic shift across years; use exhaustive shifts of the full clock for the unconditioned statistic, the registered primary diagnostic; require full clock coverage and nonconstant exposure and benchmark, report conservative ties, structural resolution, exposure component and residual; price-only linear attribution, no synthetic execution",
+  "synthetic": {"seed": 20261129, "replicates": 400, "periods": 256, "alpha": 0.05, "skill_shift": 0.75, "minimum_power": 0.8, "maximum_false_positive_rate": 0.08},
+  "yahoo": "replay stored exposed ordinary swing momentum without refit; timing attribution diagnostic only",
+  "account": "aggressive existing risk study; daily swing only, fixed exits, existing train/validation candidate selection, every integer size and allocation from 1 to 100 on spot; evaluate operating points with existing safety and account metrics; fixed historical BTC, ETH, and equal-weight spot, cash, and contemporaneous local SPY dividends-reinvested proxy; no hypothetical crypto leverage evaluated without terms",
+  "quick": "BTC only, daily swing strategy mechanics with first strategy/fixed exits, reduced existing account grid, reduced anomaly draw count, no profitability claims"
+}
