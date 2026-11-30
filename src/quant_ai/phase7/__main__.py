@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,12 +15,13 @@ from quant_ai.dashboard.sources import kill_switch_status
 from quant_ai.data.models import BAR_COLUMNS, Timeframe
 from quant_ai.data.store import MarketStore
 from quant_ai.phase7 import engine
+from quant_ai.phase7.journal import DEFAULT_ROOT as OFFICIAL
+from quant_ai.phase7.journal import Journal
 from quant_ai.phase7.quotes import QUOTE_DIR, CollectorRate, coinbase_close, collect
+from quant_ai.phase7.reconcile import reconcile
 from quant_ai.phase7.robinhood import Robinhood
 from quant_ai.research.coinbase_account import _spy_path
 from quant_ai.research.snapshot import verify_snapshot
-
-OFFICIAL = Path("data/paper/phase7")
 
 
 def _switch(root, simulated):
@@ -100,6 +102,8 @@ def _step(args, at, *, simulated):
             lambda: _switch(args.root, simulated),
             simulated=simulated,
             quote_dir=None if simulated else QUOTE_DIR,
+            journal_dir=args.journal_dir,
+            anchors_dir=args.anchors_dir,
         )
     except Exception as exc:
         engine.write_json(
@@ -170,26 +174,64 @@ def _run(args):
         time.sleep(60)
 
 
+def _journal_options(parser):
+    parser.add_argument("--root", type=Path, default=OFFICIAL)
+    parser.add_argument("--journal-dir", type=Path)
+    parser.add_argument("--anchors-dir", type=Path)
+
+
+def _audit_command(args):
+    journal = Journal(args.root, args.journal_dir, args.anchors_dir)
+    if args.command == "reconcile":
+        count, discrepancies = reconcile(args.root, journal)
+        if discrepancies:
+            for discrepancy in discrepancies:
+                print(discrepancy, file=sys.stderr)
+            raise SystemExit(1)
+        print(f"Reconciled {count} portfolios.")
+    elif args.action == "anchor":
+        print(engine._json(journal.anchor()))
+    elif args.action == "export":
+        journal.export(sys.stdout, args.format)
+    else:
+        with journal.locked() as (_, records):
+            if not records:
+                raise ValueError("journal is empty")
+            count = journal.check_anchors(records)
+            print(engine._json(journal.head(records) | {"anchors_checked": count}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     quotes = commands.add_parser("quotes")
     quotes.add_argument("--once", action="store_true")
+    journal = commands.add_parser("journal")
+    actions = journal.add_subparsers(dest="action", required=True)
+    for name in ("verify", "anchor", "export"):
+        action = actions.add_parser(name)
+        _journal_options(action)
+        if name == "export":
+            action.add_argument("--format", choices=("csv", "json"), required=True)
+    _journal_options(commands.add_parser("reconcile"))
     for name in ("run", "report"):
         command = commands.add_parser(name)
-        command.add_argument("--root", type=Path, default=OFFICIAL)
         command.add_argument("--feed", type=Path, required=True)
         if name == "run":
+            _journal_options(command)
             command.add_argument("--start", required=True)
             command.add_argument("--as-of", action="append")
             command.add_argument("--dry-run", action="store_true")
             command.add_argument("--authorize-paper", action="store_true")
         else:
+            command.add_argument("--root", type=Path, default=OFFICIAL)
             command.add_argument("--spy-snapshot", type=Path, required=True)
             command.add_argument("--save", action="store_true")
     args = parser.parse_args()
     try:
-        if args.command == "quotes":
+        if args.command in {"journal", "reconcile"}:
+            _audit_command(args)
+        elif args.command == "quotes":
             client = Robinhood(rate=CollectorRate(QUOTE_DIR))
             while True:
                 rows = collect(

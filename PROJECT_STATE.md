@@ -1,5 +1,7 @@
 # Project state
 
+**Phase 7 T1**. The paper worker journals committed observations, signals, simulated orders and fills, and accounting snapshots. The audit CLI supports local anchoring, verification, export, and independent ledger reconciliation. See [Audit integrity](docs/AUDIT_INTEGRITY.md).
+
 **Phase 6D checkpoint**. All 60 Coinbase files are snapshotted and validated. The real-data BTC evaluation and sizing mechanics runs produced no supported claim. The exposed Yahoo 324-trade momentum result failed its random-entry gate on the fixed-trial lower bound. The new timing diagnostic also fell short of pre-registered synthetic power. Full local research jobs need host launch and the full test suite needs a localhost-capable environment. See [Phase 6D handoff](docs/PHASE6D_HANDOFF.md).
 
 **Phase 7 preparation**. The deterministic paper-only worker, resumable ledgers, matched-window reporting, read-only Robinhood quotes and the Terminal Paper Lab are implemented. Robinhood verification is pending on the supervisor host. The seven-day experiment remains unstarted. See [Phase 7 plan](docs/PHASE7_PLAN.md).

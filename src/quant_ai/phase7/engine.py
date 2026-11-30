@@ -20,10 +20,13 @@ from quant_ai.config import CapitalConfig, PortfolioConfig
 from quant_ai.data.models import BAR_COLUMNS, AssetClass, Timeframe
 from quant_ai.data.validation import row_integrity_mask
 from quant_ai.modes import TradingMode
+from quant_ai.phase7 import audit
+from quant_ai.phase7.journal import Journal, sync_directory
 from quant_ai.phase7.quotes import event_quotes
 from quant_ai.risk import RiskEngine
 from quant_ai.strategies import default_strategies
 
+CONFIG_VERSION = 2
 CAPITALS = (100, 250, 500, 1000, 5000)
 SYMBOLS = ("BTC/USD", "ETH/USD")
 HOUR = pd.Timedelta(hours=1)
@@ -66,6 +69,7 @@ def write_json(path: Path, payload: dict) -> None:
             os.fsync(stream.fileno())
             stream.close()
             os.replace(temp, path)
+            sync_directory(path.parent)
         finally:
             temp.unlink(missing_ok=True)
 
@@ -202,7 +206,7 @@ def _paper_book(result, markets, book):
     return book
 
 
-def _portfolio(market_data, variant, capital, start, at, execution_quotes, simulated):
+def _portfolio(market_data, variant, capital, start, at, execution_quotes, simulated, results):
     label = "VALIDATED GATE / SIMULATED" if variant.strategy is None else "EXPERIMENTAL / SIMULATED"
     if simulated:
         label += " REHEARSAL"
@@ -236,12 +240,13 @@ def _portfolio(market_data, variant, capital, start, at, execution_quotes, simul
     )
     if result.rejections.get("risk_journal_unavailable") or not result.ledger:
         raise ValueError("risk journal or completed portfolio ledger unavailable")
+    results[book["account_id"]] = result
     return _paper_book(result, market_data, book)
 
 
 def _configuration(start, policies, simulations):
     ids = {
-        "version": 2,
+        "version": CONFIG_VERSION,
         "start": start.isoformat(),
         "symbols": SYMBOLS,
         "capitals": CAPITALS,
@@ -275,80 +280,41 @@ def _check_markets(markets, start, at, warmup):
             raise ValueError(f"invalid OHLCV for {market.symbol}")
 
 
-def tick(root, markets, start, observed, switch, *, simulated=False, quote_dir=None):
+def tick(
+    root,
+    markets,
+    start,
+    observed,
+    switch,
+    *,
+    simulated=False,
+    quote_dir=None,
+    journal_dir=None,
+    anchors_dir=None,
+):
     """Advance exactly one completed tick and commit all portfolios together."""
     start, observed = utc(start), utc(observed)
     at = observed.floor("h")
-    state_path = root / "state.json"
     try:
-        if switch() != "clear":
-            raise ValueError("paper kill switch engaged or unavailable")
-        if start != start.floor("h") or at <= start or at > start + DURATION:
-            raise ValueError("outside configured seven-day paper window")
-        policies = tuple(variants())
-        key = _configuration(start, policies, simulated)
-        prior = json.loads(state_path.read_bytes()) if state_path.exists() else None
-        last = utc(prior["as_of"]) if prior else start
-        if at > last and not simulated and observed - at > MAX_FEED_DELAY:
-            raise ValueError("completed bar exceeded the allowed arrival delay")
-        if prior and (prior["configuration"] != key or prior["input_sha256"] != _prefix_id(markets, last)):
-            raise ValueError("paper configuration or previously observed input changed")
-        if at not in {last, last + HOUR}:
-            raise ValueError("paper clock skipped a tick")
-        _check_markets(markets, start, at, max(v.strategy.warmup_bars for v in policies if v.strategy))
-        if prior and at == last:
-            state = prior
-        else:
-            latest = event_quotes(quote_dir, SYMBOLS, (last, at))
-            quote_inputs = (prior["quote_inputs"] if prior else []) + [
-                {"at": when.isoformat(), "phase": phase, "quotes": latest[when.isoformat()]}
-                for when, phase in ((last, "open"), (at, "close"))
-            ]
-            execution_quotes = {
-                (symbol, utc(event["at"]), event["phase"]): ExecutionQuote(
-                    row["bid"], row["ask"], utc(row["received_at"])
-                )
-                for event in quote_inputs
-                for symbol, row in event["quotes"].items()
-            }
-            books = [
-                _portfolio(markets, v, capital, start, at, execution_quotes, simulated)
-                for v in policies
-                for capital in CAPITALS
-            ]
-            if prior:
-                by_id = {book["account_id"]: book for book in prior["portfolios"]}
-                for book in books:
-                    previous = by_id[book["account_id"]]
-                    for field in ("fills", "closed_trades", "equity_history"):
-                        if book[field][: len(previous[field])] != previous[field]:
-                            raise ValueError(f"paper replay rewrote committed {field}")
-            state = {
-                "version": 2,
-                "configuration": key,
-                "start": start.isoformat(),
-                "as_of": at.isoformat(),
-                "simulated_clock": simulated,
-                "input_sha256": _prefix_id(markets, at),
-                "portfolios": books,
-                "quote_inputs": quote_inputs,
-            }
-            if switch() != "clear":
-                raise ValueError("paper kill switch changed before commit")
-            write_json(state_path, state)
-        for book in state["portfolios"]:
-            write_json(root / "portfolios" / f"{book['account_id']}.json", book)
-        write_json(
-            root / "health.json",
-            {
-                "status": "complete" if at == start + DURATION else "healthy",
-                "heartbeat": observed.isoformat(),
-                "as_of": at.isoformat(),
-                "portfolio_count": len(state["portfolios"]),
-                "simulated_clock": simulated,
-            },
-        )
-        return state
+        journal = Journal(root, journal_dir, anchors_dir)
+        with journal.locked(write=True) as (stream, records):
+            journal.check_anchors(records)
+            state = _commit_tick(
+                root, markets, start, observed, at, switch, simulated, quote_dir, journal, stream, records
+            )
+            for book in state["portfolios"]:
+                write_json(root / "portfolios" / f"{book['account_id']}.json", book)
+            write_json(
+                root / "health.json",
+                {
+                    "status": "complete" if at == start + DURATION else "healthy",
+                    "heartbeat": observed.isoformat(),
+                    "as_of": at.isoformat(),
+                    "portfolio_count": len(state["portfolios"]),
+                    "simulated_clock": simulated,
+                },
+            )
+            return state
     except Exception as exc:
         write_json(
             root / "health.json",
@@ -360,3 +326,98 @@ def tick(root, markets, start, observed, switch, *, simulated=False, quote_dir=N
             },
         )
         raise
+
+
+def _finish_checkpoint(journal, stream, records, state, state_path):
+    checkpoint = state["journal"]
+    journal.finish(stream, records, checkpoint)
+    if checkpoint["pending"]:
+        checkpoint["pending"] = False
+        write_json(state_path, state)
+
+
+def _commit_tick(root, markets, start, observed, at, switch, simulated, quote_dir, journal, stream, records):
+    if switch() != "clear":
+        raise ValueError("paper kill switch engaged or unavailable")
+    if start != start.floor("h") or at <= start or at > start + DURATION:
+        raise ValueError("outside configured seven-day paper window")
+    policies = tuple(variants())
+    key = _configuration(start, policies, simulated)
+    state_path = root / "state.json"
+    prior = json.loads(state_path.read_bytes()) if state_path.exists() else None
+    last = utc(prior["as_of"]) if prior else start
+    if prior:
+        if prior.get("configuration") != key or prior.get("input_sha256") != _prefix_id(markets, last):
+            raise ValueError("paper configuration or previously observed input changed")
+        if "journal" not in prior:
+            raise ValueError("pre-journal checkpoint requires a fresh paper root")
+        _finish_checkpoint(journal, stream, records, prior, state_path)
+    elif records:
+        raise ValueError("journal already contains records without a paper checkpoint")
+    if at > last and not simulated and observed - at > MAX_FEED_DELAY:
+        raise ValueError("completed bar exceeded the allowed arrival delay")
+    if at not in {last, last + HOUR}:
+        raise ValueError("paper clock skipped a tick")
+    _check_markets(markets, start, at, max(v.strategy.warmup_bars for v in policies if v.strategy))
+    if prior and at == last:
+        return prior
+
+    latest = event_quotes(quote_dir, SYMBOLS, (last, at))
+    current_quotes = [
+        {"at": when.isoformat(), "phase": phase, "quotes": latest[when.isoformat()]}
+        for when, phase in ((last, "open"), (at, "close"))
+    ]
+    quote_inputs = (prior["quote_inputs"] if prior else []) + current_quotes
+    execution_quotes = {
+        (symbol, utc(event["at"]), event["phase"]): ExecutionQuote(
+            row["bid"], row["ask"], utc(row["received_at"])
+        )
+        for event in quote_inputs
+        for symbol, row in event["quotes"].items()
+    }
+    results = {}
+    books = [
+        _portfolio(markets, v, capital, start, at, execution_quotes, simulated, results)
+        for v in policies
+        for capital in CAPITALS
+    ]
+    previous_books = {book["account_id"]: book for book in prior["portfolios"]} if prior else {}
+    events = list(audit.observations(markets, current_quotes, key, observed.isoformat(), first=not prior))
+    for book in books:
+        identifier = book["account_id"]
+        previous = previous_books.get(identifier)
+        if previous:
+            for field in ("fills", "closed_trades", "equity_history"):
+                if book[field][: len(previous[field])] != previous[field]:
+                    raise ValueError(f"paper replay rewrote committed {field}")
+        events.extend(
+            audit.portfolio_events(
+                book,
+                previous,
+                results.get(identifier),
+                quote_inputs,
+                key,
+                CONFIG_VERSION,
+                start.isoformat(),
+                last.isoformat(),
+                at.isoformat(),
+                COSTS.crypto,
+            )
+        )
+    journal.validate_new(records, events)
+    state = {
+        "version": CONFIG_VERSION,
+        "configuration": key,
+        "start": start.isoformat(),
+        "as_of": at.isoformat(),
+        "simulated_clock": simulated,
+        "input_sha256": _prefix_id(markets, at),
+        "portfolios": books,
+        "quote_inputs": quote_inputs,
+        "journal": {"base": journal.head(records), "events": events, "pending": True},
+    }
+    if switch() != "clear":
+        raise ValueError("paper kill switch changed before commit")
+    write_json(state_path, state)
+    _finish_checkpoint(journal, stream, records, state, state_path)
+    return state
