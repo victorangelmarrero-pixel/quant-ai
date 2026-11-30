@@ -126,12 +126,18 @@ def readiness(args, *, now=None):
             }
         }
 
+    fresh = not journal.path.exists() and not (args.root / "state.json").exists()
+
     def verify_journal():
+        if fresh:
+            return True, {"fresh_experiment": True}
         with journal.locked(wait=False) as (_, records):
             anchors = journal.check_anchors(records)
             return bool(records), journal.head(records) | {"anchors_checked": anchors}
 
     def reconcile_journal():
+        if fresh:
+            return True, {"fresh_experiment": True}
         count, errors = reconcile(args.root, journal, wait=False)
         return count > 0 and not errors, {"portfolios": count, "errors": errors}
 
