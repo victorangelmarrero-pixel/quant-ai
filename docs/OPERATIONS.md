@@ -54,3 +54,70 @@ Use the same custom `--journal-dir` and `--anchors-dir` on run and audit command
 ## macOS availability
 
 The LaunchAgent wraps the Python worker with `caffeinate -i` to prevent idle system sleep while the worker runs. Keep the machine powered, awake, connected and logged in for the window. Display sleep is fine. Lid closure, manual sleep, logout, reboot, network loss and loss of power can interrupt sampling. The agent starts on login. Keychain must be unlocked and available to the agent for unattended Robinhood GETs. A persistent Robinhood authorization or rate-limit stop requires operator review and a worker restart after the underlying issue is resolved.
+
+## Equity and ETF worker
+
+Use a separate, explicitly authorized NYSE start date. The equity worker uses free,
+unofficial Yahoo data. It needs no broker connection or credentials. Only the worker's
+local paper switch and a healthy, clear repository risk database authorize simulation.
+
+```sh
+EQUITY_FEED=data/paper/phase7-equity-feed
+export PYTHONPATH=src
+.venv/bin/python -m quant_ai.phase7 equity-feed --feed "$EQUITY_FEED"
+.venv/bin/python -m quant_ai.phase7 readiness --market equity --feed "$EQUITY_FEED"
+.venv/bin/python -m quant_ai.phase7 run --market equity --feed "$EQUITY_FEED" \
+  --authorize-paper --start "${START_DATE:?Set an authorized NYSE date as YYYY-MM-DD}"
+```
+
+The default root is `data/paper/phase7-equity`. Before activation, create its
+`kill_switch.json` with `{"state":"clear"}` and check the repository risk switch
+and database. Readiness checks the NYSE calendar, the Yahoo batch, the journal and
+reconciled books, both kill switches, disk space and the worker lock. An empty equity
+experiment passes the journal and reconciliation checks. Standalone readiness expects
+the session to be open. The runner checks readiness within the first 30 seconds of
+the 09:30 ET open (10:30 in Puerto Rico during Eastern standard time and 09:30 during
+Eastern daylight time). A holiday, late wake-up or failed opening check defers the
+start to the next eligible open. The first successful activation records the actual
+UTC start. A restart uses the persisted date and settings. Use `--whole-shares` on
+the initial run and its restarts if you want integer sizing. The default is fractional
+sizing and fraction access is unverified.
+
+The producer publishes one atomic `yahoo-equity.parquet` containing all nine hourly
+series and daily SPY. It stores the UTC receipt time of each newly accepted batch.
+Network failure or revisions to accepted OHLCV or corporate-action data leave the
+last published file intact. The warm-up requires at least 30 consecutive completed
+NYSE hourly buckets, including partial final bars. At each decision boundary the
+worker requires the exact latest completed regular-session bar for all nine symbols,
+observed within 20 minutes of its end. At the opening check it expects the last
+completed bar of the preceding session, even across holidays and weekends. Yahoo
+receipt time records local availability. Yahoo prices and publication latency remain
+indicative and unverified. The runner requests a refresh when an active slot lacks
+a timely batch. Refreshing the feed later can restore benchmark or feed coverage.
+The official decision history only uses candles admitted by the worker on time.
+
+The worker idles on holidays, weekends and outside regular hours. It can finalize
+the closing slot within its 20-minute arrival window. It records each missed slot
+as skipped in the hash-chained journal, including gaps discovered on restart.
+Skipped candles never affect trades or decisions. If the closing candle is missing,
+the simulator flattens at the last accepted same-session close with modeled costs
+and flags the fill `STALE_CLOSE_FALLBACK`. That fallback is an accounting assumption.
+The window ends seven calendar days after activation in New York time. The report
+shows completed NYSE sessions, sessions with observations and accepted/skipped slots.
+
+```sh
+.venv/bin/python -m quant_ai.phase7 journal verify --market equity
+.venv/bin/python -m quant_ai.phase7 reconcile --market equity
+.venv/bin/python -m quant_ai.phase7 report --market equity --feed "$EQUITY_FEED" --save
+scripts/launchd/render-equity "$START_DATE" /tmp/com.quantai.phase7equity.plist
+```
+
+The journal lives under `journal-equity/` in the equity root. Its anchors live in
+`~/Library/Application Support/QuantAI/anchors-equity/`. Use the same paths for
+audit commands if you override them. The report uses the stored, dividend-reinvested
+daily SPY series from the last completed close at inception to the last completed
+close at its endpoint. Equal-weight buy-and-hold uses the first regular-session open
+and ending hourly close, when both marks were admitted on time. Missing benchmark
+marks are reported as unavailable. If the final daily SPY price is delayed, refresh
+the feed and regenerate the report. The LaunchAgent renderer writes and lints an
+inspection copy for `com.quantai.phase7equity`.

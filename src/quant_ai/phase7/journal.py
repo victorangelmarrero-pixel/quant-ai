@@ -68,7 +68,8 @@ def _append(stream, rows):
 
 
 class Journal:
-    def __init__(self, root=DEFAULT_ROOT, directory=None, anchors=None):
+    def __init__(self, root=DEFAULT_ROOT, directory=None, anchors=None, *, kinds=KINDS):
+        self.kinds = frozenset(kinds)
         self.directory = Path(directory if directory is not None else root / "journal").expanduser().resolve()
         self.path = self.directory / "journal.jsonl"
         anchor_dir = Path(anchors if anchors is not None else DEFAULT_ANCHORS).expanduser().resolve()
@@ -93,7 +94,7 @@ class Journal:
                 set(row) != {"kind", "event_id", "payload", "prev_hash", "hash"}
                 or not isinstance(row["event_id"], str)
                 or not isinstance(row["kind"], str)
-                or row["kind"] not in KINDS
+                or row["kind"] not in self.kinds
                 or not isinstance(row["payload"], dict)
             ):
                 raise ValueError(f"journal line {number}: invalid record schema")

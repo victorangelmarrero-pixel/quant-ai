@@ -12,12 +12,14 @@ from threading import Event
 
 import pandas as pd
 
+from quant_ai.data.calendar import NY, session_bounds
 from quant_ai.data.models import BAR_COLUMNS, Timeframe
 from quant_ai.data.providers.base import ProviderError
 from quant_ai.data.store import MarketStore
-from quant_ai.phase7 import engine, feed, operations
+from quant_ai.phase7 import engine, equity_feed, equity_operations, feed, operations
 from quant_ai.phase7.journal import DEFAULT_ROOT as OFFICIAL
-from quant_ai.phase7.journal import Journal
+from quant_ai.phase7.journal import Journal, digest
+from quant_ai.phase7.profiles import equity_paths
 from quant_ai.phase7.quotes import QUOTE_DIR, CoinbaseQuotes, CollectorRate, collect
 from quant_ai.phase7.reconcile import reconcile
 from quant_ai.phase7.robinhood import Robinhood
@@ -53,6 +55,57 @@ def _report(root, feed, spy_snapshot):
             benchmarks[f"{market.symbol}_buy_and_hold"] = {"net_return": spot[market.symbol]}
     if len(spot) == len(markets):
         benchmarks["equal_weight_buy_and_hold"] = {"net_return": sum(spot.values()) / len(spot)}
+    return _report_summary(state, checkpoint, benchmarks) | {
+        "benchmark_method": "SPY reinvests Yahoo daily dividends; crypto uses hourly closes, price-only",
+    }
+
+
+def _equity_report(root, directory):
+    checkpoint = (root / "state.json").read_bytes()
+    state = json.loads(checkpoint)
+    if state.get("market") != "equity":
+        raise ValueError("report requires an equity checkpoint")
+    if state["journal"]["pending"] or digest(state["inputs"]) != state["input_sha256"]:
+        raise ValueError("report requires a complete, intact equity checkpoint")
+    start, end = engine.utc(state["start"]), engine.utc(state["as_of"])
+    slots = state["slots"]
+    completed_sessions = {
+        engine.utc(row["at"]).tz_convert(NY).date() for row in slots if row["session_close"]
+    }
+    observed_sessions = {
+        engine.utc(row["at"]).tz_convert(NY).date() for row in slots if row["status"] == "accepted"
+    }
+    benchmarks = {
+        "cash": {"net_return": 0.0},
+        "SPY_total_return": equity_feed.spy_total_return(directory, start, end),
+        "equal_weight_buy_and_hold": {"status": "matched opening or ending mark unavailable"},
+    }
+    # The first accepted session bar must be the actual inception bar. Close
+    # marks at a skipped end are explicitly excluded from the benchmark.
+    session_open = session_bounds(start.tz_convert(NY).date())[0]
+    if slots and slots[0]["status"] == slots[-1]["status"] == "accepted":
+        returns = []
+        for rows in state["inputs"].values():
+            first = next((row for row in rows if engine.utc(row["ts"]) == session_open), None)
+            if first is not None:
+                returns.append(rows[-1]["close"] / first["open"] - 1)
+        if len(returns) == len(state["inputs"]):
+            benchmarks["equal_weight_buy_and_hold"] = {"net_return": sum(returns) / len(returns)}
+    return _report_summary(state, checkpoint, benchmarks) | {
+        "market": "equity",
+        "window_end": state["window_end"],
+        "sessions": len(completed_sessions),
+        "sessions_with_observations": len(observed_sessions),
+        "accepted_slots": sum(row["status"] == "accepted" for row in slots),
+        "skipped_slots": sum(row["status"] == "skipped" for row in slots),
+        "benchmark_method": (
+            "SPY uses completed Yahoo daily dividend-reinvested closes. "
+            "Equal weight uses the inception session's first open and the ending accepted hourly close."
+        ),
+    }
+
+
+def _report_summary(state, checkpoint, benchmarks):
     portfolios = {}
     for book in state["portfolios"]:
         if book["contributions"]:
@@ -81,7 +134,6 @@ def _report(root, feed, spy_snapshot):
         "simulated_clock": state["simulated_clock"],
         "portfolios": portfolios,
         "benchmarks": benchmarks,
-        "benchmark_method": "SPY reinvests Yahoo daily dividends; crypto uses hourly closes, price-only",
     }
 
 
@@ -123,6 +175,8 @@ def _rehearse(args):
 
 def _run(args):
     if args.dry_run:
+        if args.market == "equity":
+            raise ValueError("equity uses the session scheduler")
         if args.start is None:
             raise ValueError("dry-run requires --start")
         _rehearse(args)
@@ -136,19 +190,27 @@ def _run(args):
 
     previous = signal.signal(signal.SIGTERM, request_stop)
     try:
-        operations.run(args, stop=stop)
+        if args.market == "equity":
+            equity_operations.run(args, stop=stop)
+        else:
+            operations.run(args, stop=stop)
     finally:
         signal.signal(signal.SIGTERM, previous)
 
 
 def _journal_options(parser):
-    parser.add_argument("--root", type=Path, default=OFFICIAL)
+    parser.add_argument("--market", choices=("crypto", "equity"), default="crypto")
+    parser.add_argument("--root", type=Path)
     parser.add_argument("--journal-dir", type=Path)
     parser.add_argument("--anchors-dir", type=Path)
 
 
 def _audit_command(args):
-    journal = Journal(args.root, args.journal_dir, args.anchors_dir)
+    journal = (
+        equity_operations.journal_for(args)
+        if args.market == "equity"
+        else Journal(args.root, args.journal_dir, args.anchors_dir)
+    )
     if args.command == "reconcile":
         count, discrepancies = reconcile(args.root, journal)
         if discrepancies:
@@ -176,6 +238,8 @@ def main():
     quotes.add_argument("--quote-dir", type=Path, default=QUOTE_DIR)
     producer = commands.add_parser("feed")
     producer.add_argument("--feed", type=Path, required=True)
+    equity_producer = commands.add_parser("equity-feed")
+    equity_producer.add_argument("--feed", type=Path, required=True)
     readiness = commands.add_parser("readiness")
     _journal_options(readiness)
     readiness.add_argument("--feed", type=Path, required=True)
@@ -199,12 +263,22 @@ def main():
             command.add_argument("--as-of", action="append")
             command.add_argument("--dry-run", action="store_true")
             command.add_argument("--authorize-paper", action="store_true")
+            command.add_argument("--whole-shares", action="store_true")
         else:
-            command.add_argument("--root", type=Path, default=OFFICIAL)
-            command.add_argument("--spy-snapshot", type=Path, required=True)
+            _journal_options(command)
+            command.add_argument("--spy-snapshot", type=Path)
             command.add_argument("--save", action="store_true")
     args = parser.parse_args()
     try:
+        market = getattr(args, "market", None)
+        if market == "equity":
+            equity_paths(args)
+            if getattr(args, "quote_dir", None) is not None:
+                raise ValueError("equity uses the assumed cost model")
+        elif market == "crypto":
+            args.root = args.root or OFFICIAL
+            if getattr(args, "whole_shares", False):
+                raise ValueError("--whole-shares applies to equity only")
         if args.command in {"journal", "reconcile"}:
             _audit_command(args)
         elif args.command == "quotes":
@@ -220,16 +294,24 @@ def main():
                     time.sleep(max(0, operations.POLL_SECONDS - (time.monotonic() - began)))
         elif args.command == "feed":
             print(engine._json(feed.refresh(args.feed)))
+        elif args.command == "equity-feed":
+            print(engine._json(equity_feed.refresh(args.feed)))
         elif args.command == "readiness":
             try:
-                result = operations.readiness(args)
+                checker = equity_operations.readiness if market == "equity" else operations.readiness
+                result = checker(args)
             except (OSError, ValueError) as exc:
                 result = {"ready": False, "checks": {"settings": {"status": "fail", "details": str(exc)}}}
             print(engine._json(result))
             if not result["ready"]:
                 raise SystemExit(1)
         elif args.command == "report":
-            report = _report(args.root, args.feed, args.spy_snapshot)
+            if market == "equity":
+                report = _equity_report(args.root, args.feed)
+            else:
+                if args.spy_snapshot is None:
+                    raise ValueError("crypto report requires --spy-snapshot")
+                report = _report(args.root, args.feed, args.spy_snapshot)
             if args.save:
                 engine.write_json(args.root / "report.json", report)
             print(engine._json(report))

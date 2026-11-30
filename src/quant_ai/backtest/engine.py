@@ -174,6 +174,11 @@ class Audit:
     amount: float | None = None
 
 
+@dataclass(frozen=True, kw_only=True)
+class DeferredBracketAudit(Audit):
+    signal_at: datetime
+
+
 @dataclass(frozen=True)
 class Ledger:
     at: datetime
@@ -354,6 +359,7 @@ def run_backtest(
     risk_pct: float | None = None,
     max_holding_bars: int = 24,
     flat_by_session_close: bool = False,
+    defer_session_signals: bool = False,
     max_cost_to_reward: float | None = DEFAULT_COST_TO_REWARD,
     as_of: datetime | None = None,
     trade_start: datetime | None = None,
@@ -383,7 +389,9 @@ def run_backtest(
     same-session bar's close and normal execution costs. A missed scheduled
     exit open waits for this fallback unless a bracket closes the position.
     Replay without an as_of cutoff includes the close of the final observed
-    session. Crypto ignores the flag.
+    session. Crypto ignores the flag. With defer_session_signals, a signal from a
+    session candle can first execute at an open strictly later than the candle's
+    close. This models delayed observation without using the adjacent opening print.
     """
     if capital is None and risk_engine is not None:
         try:
@@ -497,7 +505,8 @@ def run_backtest(
             schedule_end = execution.ts.iloc[-1]
             if symbol in session_markets:
                 for day in execution.ts.dt.tz_convert(NY).dt.date.unique():
-                    _, session_end = session_bounds(day)
+                    _, close = session_bounds(day)
+                    session_end = pd.Timestamp(close)
                     if as_of is None or session_end <= as_of:
                         session_closes[session_end].append(symbol)
                         # Count missing final bars even if a forced fill adds a closing ledger row.
@@ -590,6 +599,8 @@ def run_backtest(
     positions: dict[str, Position] = {}
     entries: dict[str, Entry] = {}
     exits: dict[str, tuple[datetime, str]] = {}
+    entry_opens = {}
+    bracket_updates = {}
     marks: dict[str, float] = {}
     mark_times: dict[str, datetime] = {}
     entitlements: dict[tuple[str, datetime], Position] = {}
@@ -664,6 +675,7 @@ def run_backtest(
         nonlocal cash, liquidation_fees, writeoff, realized_price_pnl, risk_realised
         pos = positions.pop(symbol)
         exits.pop(symbol, None)
+        bracket_updates.pop(symbol, None)
         entry = pos.entry
         direction = pos.bracket.direction
         liquidating = reason in {"liquidation", "liquidation_gap", "liquidation_funding"}
@@ -1005,6 +1017,12 @@ def run_backtest(
         interval = f"{terms.rules.funding_interval_hours}h"
         start = max(min(opens), trade_start) if trade_start is not None else min(opens)
         funding_times = set(pd.date_range(start.ceil(interval), horizon, freq=interval))
+
+    def next_session_open(symbol, at):
+        _, session_close = session_bounds(at.astimezone(NY).date())
+        candidate = at + timedelta(seconds=markets[symbol].timeframe.seconds)
+        return candidate if candidate < session_close else None
+
     for at in sorted(
         opens.keys()
         | closes.keys()
@@ -1083,6 +1101,10 @@ def run_backtest(
                     if active:
                         record(at, risk=True, bar_day=closing_day)
         session_exits = [symbol for symbol in session_closes.get(at, ()) if symbol in positions]
+        if defer_session_signals:
+            for symbol in session_closes.get(at, ()):
+                entries.pop(symbol, None)
+                entry_opens.pop(symbol, None)
         for symbol in session_exits:
             # A close mark is already available for every held symbol at the session boundary.
             sell(symbol, at, marks[symbol], "time_exit_session_forced")
@@ -1111,6 +1133,10 @@ def run_backtest(
         for symbol, i, bar in closing:
             if not active:
                 continue
+            deferred = defer_session_signals and symbol in session_markets
+            scheduled_open = next_session_open(symbol, at) if deferred else at
+            if scheduled_open is None:
+                continue
             row = features[symbol].iloc[i]
             if symbol in positions:
                 if symbol in session_markets and symbol in exits:
@@ -1120,7 +1146,7 @@ def run_backtest(
                 )
                 if close_exit or positions[symbol].bars >= max_holding_bars:
                     reason = "strategy_exit" if close_exit else "time_exit"
-                    exits[symbol] = (at, reason)
+                    exits[symbol] = (scheduled_open, reason)
                     result.audit.append(Audit(at, symbol, "order", reason))
                 elif exit_policy is not None:
                     pos = positions[symbol]
@@ -1147,6 +1173,9 @@ def run_backtest(
                     ):
                         if risk_engine is not None and prior.direction * (new.stop - prior.stop) < 0:
                             result.audit.append(Audit(at, symbol, "reject", "adaptive_stop_widening"))
+                        elif deferred:
+                            if symbol not in bracket_updates:
+                                bracket_updates[symbol] = (scheduled_open, new, at)
                         else:
                             pos.bracket = replace(prior, stop=new.stop, target=new.target)
                             result.audit.append(
@@ -1163,6 +1192,7 @@ def run_backtest(
                 reject(symbol, at, "short_not_supported")
             if (
                 symbol in positions
+                or (deferred and symbol in entries)
                 or symbol in liquidated
                 or symbol in session_exits
                 or not (row["long_entry"] or (allow_short and row["short_entry"]))
@@ -1184,6 +1214,8 @@ def run_backtest(
             ):
                 reject(symbol, at, "invalid_bracket")
                 continue
+            if deferred:
+                entry_opens[symbol] = scheduled_open
             entries[symbol] = Entry(
                 stop,
                 target,
@@ -1210,6 +1242,24 @@ def run_backtest(
         if active and opening:
             record(at, risk=True)
         for symbol, _, bar in opening:
+            update = bracket_updates.get(symbol)
+            if update and at >= update[0]:
+                del bracket_updates[symbol]
+                if symbol in positions and at == update[0]:
+                    levels = update[1]
+                    pos = positions[symbol]
+                    pos.bracket = replace(pos.bracket, stop=levels.stop, target=levels.target)
+                    result.audit.append(
+                        DeferredBracketAudit(
+                            at,
+                            symbol,
+                            "order",
+                            "adaptive_bracket",
+                            levels.stop,
+                            levels.target,
+                            signal_at=update[2],
+                        )
+                    )
             if symbol in positions:
                 bracket_exit = (
                     _bracket_exit(bar, positions[symbol].bracket, opening=True) if brackets_enabled else None
@@ -1219,6 +1269,10 @@ def run_backtest(
                     sell(symbol, at, *(bracket_exit or (bar.open, reason)))
                     record(at, risk=True)
         for symbol, i, bar in opening:
+            due = entry_opens.get(symbol)
+            if due is not None and at < due:
+                continue
+            entry_opens.pop(symbol, None)
             bracket = entries.pop(symbol, None)
             if bracket is None:
                 continue
@@ -1226,7 +1280,7 @@ def run_backtest(
             raw, cost, observed = execution_basis(symbol, at, "open", bar.open)
             observed_spread = (observed.ask - observed.bid) / raw * 10_000 if observed else None
             block = None
-            if not contiguous[symbol][i]:
+            if (due is not None and at != due) or not contiguous[symbol][i]:
                 block = "missing_next_bar"
             elif brackets_enabled and not min(bracket.stop, bracket.target) < bar.open < max(
                 bracket.stop, bracket.target
