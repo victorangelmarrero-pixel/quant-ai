@@ -13,31 +13,31 @@ import pandas as pd
 
 from quant_ai.backtest import HISTORICAL
 from quant_ai.backtest.adaptive_exits import TrailingATR
-from quant_ai.backtest.costs import AssetCosts, CostModel
 from quant_ai.backtest.engine import RAW, ExecutionQuote, MarketSeries, run_backtest
 from quant_ai.backtest.validation import parameter_grid
 from quant_ai.config import CapitalConfig, PortfolioConfig
-from quant_ai.data.models import BAR_COLUMNS, AssetClass, Timeframe
+from quant_ai.data.models import BAR_COLUMNS, Timeframe
 from quant_ai.data.validation import row_integrity_mask
 from quant_ai.modes import TradingMode
 from quant_ai.phase7 import audit
 from quant_ai.phase7.journal import Journal, sync_directory
+from quant_ai.phase7.profiles import CRYPTO
 from quant_ai.phase7.quotes import event_quotes
 from quant_ai.risk import RiskEngine
 from quant_ai.strategies import default_strategies
 
 CONFIG_VERSION = 3
-COST_VERSION = "robinhood-indicative-spot-v1"
-FEE_FLAG = "FEE_SCHEDULE_UNVERIFIED"
+COST_VERSION = CRYPTO.cost_version
+FEE_FLAG = CRYPTO.flags[0]
 CAPITALS = (100, 250, 500, 1000, 5000)
-SYMBOLS = ("BTC/USD", "ETH/USD")
+SYMBOLS = CRYPTO.symbols
 HOUR = pd.Timedelta(hours=1)
 DURATION = 7 * pd.Timedelta(days=1)
 MAX_FEED_DELAY = pd.Timedelta(minutes=10)
 ASSUMED_EDGE_BPS = 500
 POSITION_FRACTION = 0.15
 HOLD = 7
-COSTS = CostModel(crypto=AssetCosts(half_spread_bps=95, slippage_bps=15, fee_bps=0, commission_usd=0))
+COSTS = CRYPTO.costs
 RISK_CONFIG = PortfolioConfig(profile="aggressive")
 
 
@@ -90,14 +90,14 @@ def utc(value):
 
 def load_markets(feed: Path, at):
     sources = []
-    for symbol in SYMBOLS:
+    for symbol, asset in CRYPTO.universe:
         bars = pd.read_parquet(feed / f"{symbol.replace('/', '-')}.parquet", columns=BAR_COLUMNS)
         if not isinstance(bars.ts.dtype, pd.DatetimeTZDtype) or str(bars.ts.dt.tz) != "UTC":
             raise ValueError(f"{symbol} feed needs UTC bar starts")
         if bars.ts.isna().any():
             raise ValueError(f"{symbol} feed contains a null timestamp")
         visible = bars.loc[bars.ts + HOUR <= at].reset_index(drop=True)
-        sources.append(MarketSeries(symbol, AssetClass.CRYPTO, Timeframe.H1, visible, price_basis=RAW))
+        sources.append(MarketSeries(symbol, asset, Timeframe.H1, visible, price_basis=RAW))
     return sources
 
 
@@ -132,7 +132,7 @@ def _empty_book(identifier, capital, start, label):
     }
 
 
-def _paper_book(result, markets, book):
+def _paper_book(result, markets, book, profile=CRYPTO):
     opened, pairs, fills = {}, {}, []
     for fill in result.fills:
         row = {
@@ -150,9 +150,16 @@ def _paper_book(result, markets, book):
             "quote_source": "ROBINHOOD" if fill.quote_received_at else "ASSUMED",
             "price_basis": "QUOTE_BACKED" if fill.quote_received_at else "ASSUMED",
             "quote_received_at": fill.quote_received_at.isoformat() if fill.quote_received_at else None,
-            "cost_version": COST_VERSION,
-            "flags": [FEE_FLAG],
+            "cost_version": profile.cost_version,
+            "flags": list(profile.flags),
         }
+        if profile.session_based:
+            cost = profile.asset_costs(fill.symbol)
+            notional = row["notional_usd"]
+            row.update(
+                spread_usd=notional * cost.half_spread_bps / 10_000,
+                slippage_usd=notional * cost.slippage_bps / 10_000,
+            )
         fills.append(row)
         if fill.side == "buy":
             opened[fill.symbol] = fill
@@ -217,28 +224,44 @@ def _paper_book(result, markets, book):
     return book
 
 
-def _portfolio(market_data, variant, capital, start, at, execution_quotes, simulated, results):
+def _portfolio(
+    market_data, variant, capital, start, at, execution_quotes, simulated, results, profile=CRYPTO
+):
     label = "VALIDATED GATE / SIMULATED" if variant.strategy is None else "EXPERIMENTAL / SIMULATED"
     if simulated:
         label += " REHEARSAL"
     book = _empty_book(f"{variant.name}-{capital}", capital, start, label)
     book["strategy"] = variant.name
+    if profile.session_based:
+        del book["cost_bps_per_side"]
+        book["cost_bps_per_side_by_symbol"] = {
+            symbol: (cost := profile.asset_costs(symbol)).half_spread_bps + cost.slippage_bps
+            for symbol in profile.symbols
+        }
     if variant.strategy is None:
         book["rejections"] = {"no_qualifying_validation_evidence": 1}
-        book["equity_history"] = [
-            {"ts": time.isoformat(), "equity": capital, "deposited": capital}
-            for time in pd.date_range(start, at, freq="h")
-        ]
+        if not profile.session_based:
+            book["equity_history"] = [
+                {"ts": time.isoformat(), "equity": capital, "deposited": capital}
+                for time in pd.date_range(start, at, freq="h")
+            ]
+        return book
+    if profile.session_based and at == start:
+        book.update(rejections={}, halted=False, pending_symbols=[])
         return book
     strategy = variant.strategy
-    risk = RiskEngine(None, config=RISK_CONFIG, costs=COSTS, mode=TradingMode.PAPER)
+    risk = RiskEngine(None, config=RISK_CONFIG, costs=profile.costs, mode=TradingMode.PAPER)
     result = run_backtest(
         market_data,
         strategy,
         as_of=at,
         trade_start=start,
-        costs=COSTS,
-        capital=CapitalConfig(starting_capital_usd=capital, max_position_pct_of_equity=15),
+        costs=profile.costs,
+        capital=CapitalConfig(
+            starting_capital_usd=capital, max_position_pct_of_equity=15, fractional_assumed=profile.fractional
+        ),
+        flat_by_session_close=profile.session_based,
+        defer_session_signals=profile.session_based,
         risk_engine=risk,
         position_usd=capital * POSITION_FRACTION,
         max_holding_bars=HOLD,
@@ -249,29 +272,31 @@ def _portfolio(market_data, variant, capital, start, at, execution_quotes, simul
         label=HISTORICAL,
         execution_quotes=execution_quotes,
     )
-    if result.rejections.get("risk_journal_unavailable") or not result.ledger:
+    if result.rejections.get("risk_journal_unavailable") or (not profile.session_based and not result.ledger):
         raise ValueError("risk journal or completed portfolio ledger unavailable")
     results[book["account_id"]] = result
-    return _paper_book(result, market_data, book)
+    return _paper_book(result, market_data, book, profile)
 
 
-def _configuration(start, policies, simulations):
+def _configuration(start, policies, simulations, profile=CRYPTO):
     ids = {
         "version": CONFIG_VERSION,
-        "cost_version": COST_VERSION,
+        "cost_version": profile.cost_version,
         "start": start.isoformat(),
-        "symbols": SYMBOLS,
+        "symbols": profile.symbols,
         "capitals": CAPITALS,
         "hold": HOLD,
         "position_fraction": POSITION_FRACTION,
         "assumed_experimental_edge_bps": ASSUMED_EDGE_BPS,
-        "costs": COSTS.model_dump(),
+        "costs": profile.costs.model_dump(),
         "risk": RISK_CONFIG.model_dump(mode="json"),
         "variants": [
             (v.name, v.trailing, v.strategy.params_dict() if v.strategy else None) for v in policies
         ],
         "simulated_clock": simulations,
     }
+    if profile.session_based:
+        ids.update(market=profile.name, fractional=profile.fractional, universe=profile.universe)
     return hashlib.sha256(_json(ids).encode()).hexdigest()
 
 

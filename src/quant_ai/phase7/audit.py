@@ -113,17 +113,21 @@ def _execution_events(common, identity, book, previous, result, quote_inputs, la
         if item.action == "order":
             if item.stop is not None:
                 brackets[asset] = item.stop, item.target
+            signal_at = getattr(item, "signal_at", None)
+            trigger = signal_at.isoformat() if signal_at else stamp
+            effective = {"effective_ts": stamp} if signal_at else {}
             signal = event(
                 "signal",
                 common
+                | effective
                 | {
                     "asset": asset,
                     "direction": "long",
-                    "signal_ts": stamp,
+                    "signal_ts": trigger,
                     "reason": item.reason,
                     "stop": item.stop,
                     "take_profit": item.target,
-                    "observation_id": _observation_id(identity[0], asset, stamp, "close"),
+                    "observation_id": _observation_id(identity[0], asset, trigger, "close"),
                 },
                 *identity,
                 asset,
@@ -134,7 +138,7 @@ def _execution_events(common, identity, book, previous, result, quote_inputs, la
                 entries[asset] = signal
             elif item.reason in {"time_exit", "strategy_exit"}:
                 exits[asset] = signal
-            if previous is None or stamp > last:
+            if previous is None or stamp > last or (signal_at and stamp == last):
                 yield signal
         if item.action != "fill":
             continue
@@ -158,11 +162,12 @@ def _execution_events(common, identity, book, previous, result, quote_inputs, la
         if not opening:
             del brackets[asset]
         original = quotes[(stamp, fill.phase)].get(asset) if fill.quote_received_at else None
+        asset_costs = costs(asset) if callable(costs) else costs
         if original:
             crossing = original["ask"] if opening else original["bid"]
             spread = fill.shares * abs(crossing - fill.raw_price)
         else:
-            spread = fill.shares * fill.raw_price * costs.half_spread_bps / 10_000
+            spread = fill.shares * fill.raw_price * asset_costs.half_spread_bps / 10_000
         execution_cost = fill.shares * abs(fill.price - fill.raw_price)
         balance_before = cash
         if opening:
@@ -212,7 +217,7 @@ def _execution_events(common, identity, book, previous, result, quote_inputs, la
             "spread_usd": spread,
             "slippage_usd": max(0.0, execution_cost - spread),
             "fee_usd": fill.fee,
-            "flags": [fee_flag],
+            "flags": [fee_flag] if isinstance(fee_flag, str) else list(fee_flag),
             "funding_usd": 0.0,
             "borrow_usd": 0.0,
             "cost_usd": fill.costs,

@@ -46,3 +46,26 @@ python -m quant_ai.phase7 quotes --once
 Successful stdout contains only symbols and bid/ask prices. The collector writes UTC-dated JSONL under `data/quotes/`. It pairs indicative Robinhood bid/ask with Coinbase’s public live ticker. Both are timed by local receipt. The collector records the receipt-time difference and calculates a mid-price difference only when receipts are within ten seconds. Omit `--once` to poll roughly every 25 seconds.
 
 The worker freezes the newest quote received at or before each simulated execution timestamp, up to 60 seconds old. It buys at the ask and sells at the bid, then applies 15 bps slippage. The selected quote and available comparison are recorded in the tick journal. Bracket exits detected from completed OHLC use the close timestamp as the execution proxy because the intrabar trigger time is unknown. Missing or stale quotes use the assumed price model and carry the `ASSUMED` fill label when the completed candle feed passes its freshness and integrity gates. Stale or incomplete candles block the tick. Each committed fill identifies its quote source and records the receipt timestamp when one was used.
+
+## T4 equity and ETF forward paper experiment
+
+- The equity profile uses SPY, QQQ, IWM, DIA, AAPL, MSFT, NVDA, AMZN and TSLA. It
+  uses Yahoo instrument metadata from the watchlist where available and fixes the
+  remaining symbols and asset classes in the profile. Each of the twelve fixed or
+  trailing intraday variants runs at five capital levels. Five validated cash books
+  bring the total to 65 independent long-only, 1× portfolios.
+- Decisions use completed 60-minute regular-session bars anchored at 09:30 ET and
+  capped by the NYSE close, including early closes. A signal first becomes eligible
+  at the following strictly later opening print, one hour after the signal bar close.
+  This leaves room for the 20-minute receipt window. An order cannot carry to the next
+  day's open. Standing brackets and the session close use modeled execution.
+- `equity-v1` assumes zero commission, 3 bps half-spread on ETFs, 8 bps on stocks
+  and 5 bps slippage per side. The existing edge and bracket economics gates apply.
+  Every fill carries assumed-price and share-sizing flags, records spread and
+  slippage, marks fractional access unverified and flags omitted SEC/TAF fees.
+- The authorized start is a NYSE date. The worker records the actual opening
+  activation time and runs for seven New York calendar days. Warm-up is frozen on
+  activation and missed observations remain skipped. The equity checkpoint, journal
+  and anchors have separate paths. Benchmarks are cash, completed SPY daily total
+  return and equal-weight buy-and-hold of the nine instruments. See [Operations](OPERATIONS.md)
+  for readiness, timing, data assumptions and LaunchAgent rendering.

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.quantai.phase7equity</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/caffeinate</string>
+        <string>-i</string>
+        <string>@REPO@/.venv/bin/python</string>
+        <string>-u</string>
+        <string>-m</string>
+        <string>quant_ai.phase7</string>
+        <string>run</string>
+        <string>--market</string>
+        <string>equity</string>
+        <string>--feed</string>
+        <string>@REPO@/data/paper/phase7-equity-feed</string>
+        <string>--authorize-paper</string>
+        <string>--start</string>
+        <string>@START@</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONPATH</key>
+        <string>@REPO@/src</string>
+    </dict>
+    <key>WorkingDirectory</key>
+    <string>@REPO@</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+</dict>
+</plist>

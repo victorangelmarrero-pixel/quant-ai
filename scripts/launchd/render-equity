@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+if [[ "$#" -ne 2 ]]; then
+  echo "Usage: $0 YYYY-MM-DD OUTPUT" >&2
+  exit 2
+fi
+repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
+PYTHONPATH="$repo/src" "$repo/.venv/bin/python" - "$repo" "$1" "$2" <<'PY'
+import plistlib
+import sys
+from datetime import date
+from pathlib import Path
+
+repo, start, output = sys.argv[1:]
+if date.fromisoformat(start).isoformat() != start:
+    raise SystemExit("Use YYYY-MM-DD for the authorized NYSE date.")
+path = Path(repo) / "scripts/launchd/com.quantai.phase7equity.plist"
+with path.open("rb") as stream:
+    properties = plistlib.load(stream)
+properties["WorkingDirectory"] = repo
+properties["EnvironmentVariables"]["PYTHONPATH"] = f"{repo}/src"
+properties["ProgramArguments"] = [
+    argument.replace("@REPO@", repo).replace("@START@", start)
+    for argument in properties["ProgramArguments"]
+]
+with Path(output).open("wb") as stream:
+    plistlib.dump(properties, stream)
+PY
+/usr/bin/plutil -lint "$2"
