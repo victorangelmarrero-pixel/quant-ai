@@ -9,7 +9,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-DEFAULT_ROOT = Path("data/paper/phase7")
+PROJECT_DATA = Path(__file__).resolve().parents[3] / "data"
+DEFAULT_ROOT = PROJECT_DATA / "paper/phase7"
 DEFAULT_ANCHORS = Path("~/Library/Application Support/QuantAI/anchors")
 GENESIS = "0" * 64
 KINDS = {"observation", "signal", "order", "fill", "accounting"}
@@ -76,11 +77,12 @@ class Journal:
         self.anchor_path = anchor_dir / f"{digest(str(self.path))}.anchors.jsonl"
 
     @contextmanager
-    def locked(self, *, write=False):
+    def locked(self, *, write=False, wait=True):
         if write:
             self.directory.mkdir(parents=True, exist_ok=True)
         with self.path.open("a+b" if write else "rb") as stream:
-            fcntl.flock(stream, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+            fcntl.flock(stream, mode if wait else mode | fcntl.LOCK_NB)
             yield stream, self._read(stream)
 
     def _read(self, stream):
@@ -117,10 +119,11 @@ class Journal:
             return 0
         with stream:
             fcntl.flock(stream, fcntl.LOCK_SH)
-            return self._check_anchors(stream, records)
+            return self._check_anchors(stream, records)[0]
 
     def _check_anchors(self, stream, records):
         last_count = total = 0
+        last = None
         for number, anchor in _read_lines(stream, "anchor"):
             count = anchor.get("count")
             if type(count) is not int or count < last_count or count < 1 or count > len(records):
@@ -132,18 +135,20 @@ class Journal:
                     raise ValueError("timestamp must be UTC")
             except (KeyError, ValueError, TypeError) as exc:
                 raise ValueError(f"anchor line {number}: invalid timestamp") from exc
-            last_count, total = count, number
-        return total
+            last_count, total, last = count, number, anchor
+        return total, last
 
-    def anchor(self):
+    def anchor(self, *, only_new=False):
         with self.locked() as (_, records):
             if not records:
                 raise ValueError("cannot anchor an empty journal")
             self.anchor_path.parent.mkdir(parents=True, exist_ok=True)
             with self.anchor_path.open("a+b") as stream:
                 fcntl.flock(stream, fcntl.LOCK_EX)
-                self._check_anchors(stream, records)
+                _, previous = self._check_anchors(stream, records)
                 row = self.head(records) | {"timestamp": datetime.now(UTC).isoformat()}
+                if only_new and previous and previous["count"] == row["count"]:
+                    return previous
                 _append(stream, [row])
                 sync_directory(self.anchor_path.parent)
                 return row

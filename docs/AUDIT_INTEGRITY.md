@@ -2,13 +2,13 @@
 
 The local paper worker records each committed hourly tick in an append-only JSONL journal.
 The default file is `data/paper/phase7/journal/journal.jsonl`. Use `--journal-dir DIR` to
-relocate it. With `--root ROOT` alone, the journal lives under `ROOT/journal/`. Use the same
+relocate it. With `--root ROOT` alone, the journal lives under `ROOT/journal/`. The autonomous runner anchors every committed head and reuses an existing matching anchor on restart. Use the same
 paths for the worker and audit commands. These audit commands operate on local files.
 
 ## What the journal records
 
 - **Observation** records preserve the quote snapshots the simulator selected, including
-  the original bid, ask, source, and receipt timestamp. They also preserve completed
+  the original bid, ask, source, receipt timestamp and quote age at the simulated event. They also preserve any paired Coinbase live bid/ask and its receipt-time skew as diagnostics. They also preserve completed
   hourly candle references, OHLCV, and when the worker observed the candle. Missing or
   ineligible quotes leave the quote fields empty. The worker keeps the selected observations
   for its replay. The quote collector's full input stream and warmup bars remain outside
@@ -24,8 +24,9 @@ paths for the worker and audit commands. These audit commands operate on local f
   Each fill includes prices and their provenance, size, leverage, brackets, itemized
   costs, and cash before and after. The exit adds entry linkage, both gross and net
   realized PnL, and holding duration. `QUOTE_BACKED` uses the recorded quote midpoint
-  as reference and simulates execution at the appropriate quote side plus slippage.
-  `ASSUMED` uses the bar or bracket reference and the modeled spread and slippage.
+  as reference and simulates execution at the appropriate quote side plus 15 bps slippage.
+  `ASSUMED` uses the bar or bracket reference with 95 bps half-spread and 15 bps slippage.
+  Both carry `FEE_SCHEDULE_UNVERIFIED` and record an explicit fee of zero.
   Capital allocated is the position's entry notional at the simulated price before fees.
 - **Accounting** records establish opening capital and capture each tick's before and
   after cash, positions, realized PnL, and equity.

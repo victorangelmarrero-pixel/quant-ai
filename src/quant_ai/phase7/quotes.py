@@ -6,15 +6,16 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
-from pathlib import Path
 
-import duckdb
+from quant_ai.data.providers.base import ProviderError
+from quant_ai.data.providers.coinbase import ENDPOINT, HOST, product_id
+from quant_ai.data.providers.http import KeepAliveJSONTransport, get_json
+from quant_ai.phase7.journal import PROJECT_DATA
 
-from quant_ai.data.models import Timeframe
-from quant_ai.data.store import MarketStore
-
-QUOTE_DIR = Path("data/quotes")
+QUOTE_DIR = PROJECT_DATA / "quotes"
 MAX_AGE = timedelta(seconds=60)
+MAX_COMPARISON_SKEW = timedelta(seconds=10)
+QUOTE_RETENTION = timedelta(days=9)
 
 
 @dataclass(frozen=True)
@@ -39,31 +40,22 @@ def quote_file(directory, at):
     return directory / f"robinhood-{at:%Y%m%d}.jsonl"
 
 
-def coinbase_close(root, symbol, at):
-    """Prefer the newest completed candle, with the shortest interval breaking ties."""
-    best = None
-    with duckdb.connect(":memory:") as query:
-        query.execute("SET TimeZone='UTC'")
-        for tf, minutes in ((Timeframe.M1, 1), (Timeframe.M5, 5), (Timeframe.H1, 60)):
-            duration = timedelta(minutes=minutes)
-            for directory in (root, root / "snapshots" / "coinbase-phase6d"):
-                store = MarketStore(directory, read_only=True, initialize_catalog=False)
-                path = store.path("coinbase", symbol, tf)
-                if not path.is_file():
-                    continue
-                try:
-                    row = query.execute(
-                        "SELECT ts, close FROM read_parquet(?) WHERE ts <= ? ORDER BY ts DESC LIMIT 1",
-                        [str(path), at - duration],
-                    ).fetchone()
-                    if row is None:
-                        continue
-                    end, price = row[0] + duration, float(row[1])
-                except (duckdb.Error, TypeError, ValueError, OverflowError):
-                    continue
-                if end <= at and isfinite(price) and price > 0 and (best is None or end > best[1]):
-                    best = (price, end, tf.value, directory != root)
-    return best
+class CoinbaseQuotes:
+    """Public, indicative best bid/ask, timed by local receipt."""
+
+    def __init__(self, *, transport=None, clock=lambda: datetime.now(UTC)):
+        self._owns_transport = transport is None
+        self.transport = transport if transport is not None else KeepAliveJSONTransport(HOST, timeout=4)
+        self.clock = clock
+
+    def close(self):
+        if self._owns_transport:
+            self.transport.close()
+
+    def __call__(self, symbol):
+        data = get_json(self.transport, f"{ENDPOINT}/{product_id(symbol)}/ticker", {})
+        at = self.clock().astimezone(UTC)
+        return BidAsk(float(data["bid"]), float(data["ask"])), at
 
 
 class CollectorRate:
@@ -93,21 +85,24 @@ def collect(client, symbols, directory, coinbase, *, clock=lambda: datetime.now(
     rows = []
     for symbol in symbols:
         quote = received[symbol]
-        reference = coinbase(symbol, at)
         comparison = None
-        if reference:
-            price, end, timeframe, snapshot = reference
-            age = (at - end).total_seconds()
-            if age >= 0 and isfinite(price) and price > 0:
-                comparison = {
-                    "close": price,
-                    "as_of": end.isoformat(),
-                    "timeframe": timeframe,
-                    "snapshot": snapshot,
-                    "age_seconds": age,
-                    "stale": age > MAX_AGE.total_seconds(),
-                    "mid_difference_bps": (quote.mid / price - 1) * 10_000,
-                }
+        try:
+            reference = coinbase(symbol)
+        except (ProviderError, OSError, ValueError, KeyError, TypeError, OverflowError):
+            reference = None
+        if reference is not None:
+            book, stamp = reference
+            skew = (stamp - at).total_seconds()
+            stale = abs(skew) > MAX_COMPARISON_SKEW.total_seconds()
+            comparison = {
+                "received_at": stamp.isoformat(),
+                "bid": book.bid,
+                "ask": book.ask,
+                "age_seconds": abs(skew),
+                "receipt_offset_seconds": skew,
+                "stale": stale,
+                "mid_difference_bps": None if stale else (quote.mid / book.mid - 1) * 10_000,
+            }
         rows.append(
             {
                 "symbol": symbol,
@@ -116,7 +111,7 @@ def collect(client, symbols, directory, coinbase, *, clock=lambda: datetime.now(
                 "ask": quote.ask,
                 "mid": quote.mid,
                 "spread_bps": quote.spread_bps,
-                "coinbase": comparison,
+                "coinbase_quote": comparison,
             }
         )
     payload = "".join(json.dumps(row, allow_nan=False) + "\n" for row in rows)
@@ -125,6 +120,10 @@ def collect(client, symbols, directory, coinbase, *, clock=lambda: datetime.now(
         fcntl.flock(stream, fcntl.LOCK_EX)
         stream.write(payload)
         stream.flush()
+    cutoff = quote_file(directory, at - QUOTE_RETENTION).name
+    for path in directory.glob("robinhood-????????.jsonl"):
+        if path.name < cutoff:
+            path.unlink(missing_ok=True)
     return rows
 
 
@@ -157,11 +156,12 @@ def event_quotes(directory, symbols, events):
                     if timedelta() <= event - stamp <= MAX_AGE:
                         key = event.isoformat(), row["symbol"]
                         if key not in selected or stamp > selected[key][0]:
-                            selected[key] = stamp, quote
+                            selected[key] = stamp, quote, row.get("coinbase_quote")
     return {
         event: {
             symbol: {"received_at": stamp.isoformat(), "bid": quote.bid, "ask": quote.ask}
-            for (when, symbol), (stamp, quote) in selected.items()
+            | ({"coinbase_quote": comparison} if comparison is not None else {})
+            for (when, symbol), (stamp, quote, comparison) in selected.items()
             if when == event
         }
         for event in (stamp.isoformat() for stamp in events)
@@ -185,6 +185,7 @@ def summary(directory, symbols, now):
                         "mid": quote.mid,
                         "spread_bps": quote.spread_bps,
                         "coinbase": row.get("coinbase"),
+                        "coinbase_quote": row.get("coinbase_quote"),
                         "age_seconds": age,
                         "stale": age > MAX_AGE.total_seconds(),
                     },

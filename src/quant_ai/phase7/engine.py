@@ -26,7 +26,9 @@ from quant_ai.phase7.quotes import event_quotes
 from quant_ai.risk import RiskEngine
 from quant_ai.strategies import default_strategies
 
-CONFIG_VERSION = 2
+CONFIG_VERSION = 3
+COST_VERSION = "robinhood-indicative-spot-v1"
+FEE_FLAG = "FEE_SCHEDULE_UNVERIFIED"
 CAPITALS = (100, 250, 500, 1000, 5000)
 SYMBOLS = ("BTC/USD", "ETH/USD")
 HOUR = pd.Timedelta(hours=1)
@@ -35,7 +37,7 @@ MAX_FEED_DELAY = pd.Timedelta(minutes=10)
 ASSUMED_EDGE_BPS = 500
 POSITION_FRACTION = 0.15
 HOLD = 7
-COSTS = CostModel(crypto=AssetCosts(fee_bps=60, half_spread_bps=15, slippage_bps=15, commission_usd=0.05))
+COSTS = CostModel(crypto=AssetCosts(half_spread_bps=95, slippage_bps=15, fee_bps=0, commission_usd=0))
 RISK_CONFIG = PortfolioConfig(profile="aggressive")
 
 
@@ -53,6 +55,11 @@ def variants():
             for trailing in (False, True):
                 exit_name = "trailing-atr" if trailing else "fixed"
                 yield Variant(f"{candidate.name}-{number}-{exit_name}", candidate, trailing)
+
+
+def warmup_bars(policies=None):
+    lookbacks = (v.strategy.warmup_bars for v in (variants() if policies is None else policies) if v.strategy)
+    return max(30, max(lookbacks, default=0))
 
 
 def _json(value):
@@ -113,7 +120,7 @@ def _empty_book(identifier, capital, start, label):
         "created_at": timestamp,
         "initial_usd": float(capital),
         "cash": float(capital),
-        "cost_bps_per_side": 90.0,
+        "cost_bps_per_side": COSTS.crypto.half_spread_bps + COSTS.crypto.slippage_bps,
         "fixed_commission_usd_per_side": COSTS.crypto.commission_usd,
         "contributions": [],
         "positions": {},
@@ -134,13 +141,17 @@ def _paper_book(result, markets, book):
             "side": "long",
             "qty": fill.shares,
             "fill_price": fill.price,
+            "fee_usd": fill.fee,
             "cost_usd": fill.costs,
             "notional_usd": fill.shares * fill.raw_price,
             "kind": "open" if fill.side == "buy" else "close",
             "reason": fill.reason,
             "phase": fill.phase,
             "quote_source": "ROBINHOOD" if fill.quote_received_at else "ASSUMED",
+            "price_basis": "QUOTE_BACKED" if fill.quote_received_at else "ASSUMED",
             "quote_received_at": fill.quote_received_at.isoformat() if fill.quote_received_at else None,
+            "cost_version": COST_VERSION,
+            "flags": [FEE_FLAG],
         }
         fills.append(row)
         if fill.side == "buy":
@@ -247,6 +258,7 @@ def _portfolio(market_data, variant, capital, start, at, execution_quotes, simul
 def _configuration(start, policies, simulations):
     ids = {
         "version": CONFIG_VERSION,
+        "cost_version": COST_VERSION,
         "start": start.isoformat(),
         "symbols": SYMBOLS,
         "capitals": CAPITALS,
@@ -266,7 +278,7 @@ def _configuration(start, policies, simulations):
 def _check_markets(markets, start, at, warmup):
     if tuple(market.symbol for market in markets) != SYMBOLS:
         raise ValueError("shared market universe differs from policy")
-    first = start - max(30, warmup) * HOUR
+    first = start - warmup * HOUR
     required = pd.date_range(first, at - HOUR, freq="h")
     for market in markets:
         bars = market.bars
@@ -358,7 +370,7 @@ def _commit_tick(root, markets, start, observed, at, switch, simulated, quote_di
         raise ValueError("completed bar exceeded the allowed arrival delay")
     if at not in {last, last + HOUR}:
         raise ValueError("paper clock skipped a tick")
-    _check_markets(markets, start, at, max(v.strategy.warmup_bars for v in policies if v.strategy))
+    _check_markets(markets, start, at, warmup_bars(policies))
     if prior and at == last:
         return prior
 
@@ -402,11 +414,14 @@ def _commit_tick(root, markets, start, observed, at, switch, simulated, quote_di
                 last.isoformat(),
                 at.isoformat(),
                 COSTS.crypto,
+                COST_VERSION,
+                FEE_FLAG,
             )
         )
     journal.validate_new(records, events)
     state = {
         "version": CONFIG_VERSION,
+        "cost_version": COST_VERSION,
         "configuration": key,
         "start": start.isoformat(),
         "as_of": at.isoformat(),

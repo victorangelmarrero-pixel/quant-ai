@@ -1,5 +1,7 @@
 """Project committed paper-worker input and replay output into journal records."""
 
+from datetime import datetime
+
 from quant_ai.phase7.journal import digest, event, event_id
 
 
@@ -32,6 +34,12 @@ def observations(markets, quote_inputs, config, observed, *, first):
                 "bid": quote["bid"] if quote else None,
                 "ask": quote["ask"] if quote else None,
                 "quote_received_at": quote["received_at"] if quote else None,
+                "quote_age_seconds": (
+                    datetime.fromisoformat(inputs["at"]) - datetime.fromisoformat(quote["received_at"])
+                ).total_seconds()
+                if quote
+                else None,
+                "coinbase_quote": quote.get("coinbase_quote") if quote else None,
                 "candle": candle,
                 "candle_sha256": digest([market.symbol, candle]),
             }
@@ -48,13 +56,16 @@ def snapshot(book):
     }
 
 
-def portfolio_events(book, previous, result, quote_inputs, config, version, start, last, at, costs):
+def portfolio_events(
+    book, previous, result, quote_inputs, config, version, start, last, at, costs, cost_version, fee_flag
+):
     identity = (config, book["account_id"])
     common = {
         "portfolio": book["account_id"],
         "strategy": book["strategy"],
         "config_version": version,
         "config_digest": config,
+        "cost_version": cost_version,
     }
     initial = {
         "cash": book["initial_usd"],
@@ -72,7 +83,9 @@ def portfolio_events(book, previous, result, quote_inputs, config, version, star
             "opening",
         )
     if result is not None:
-        yield from _execution_events(common, identity, book, previous, result, quote_inputs, last, costs)
+        yield from _execution_events(
+            common, identity, book, previous, result, quote_inputs, last, costs, fee_flag
+        )
     yield event(
         "accounting",
         common
@@ -88,7 +101,7 @@ def portfolio_events(book, previous, result, quote_inputs, config, version, star
     )
 
 
-def _execution_events(common, identity, book, previous, result, quote_inputs, last, costs):
+def _execution_events(common, identity, book, previous, result, quote_inputs, last, costs, fee_flag):
     quotes = {(row["at"], row["phase"]): row["quotes"] for row in quote_inputs}
     fills = iter(enumerate(result.fills))
     trades = iter(result.trades)
@@ -199,6 +212,7 @@ def _execution_events(common, identity, book, previous, result, quote_inputs, la
             "spread_usd": spread,
             "slippage_usd": max(0.0, execution_cost - spread),
             "fee_usd": fill.fee,
+            "flags": [fee_flag],
             "funding_usd": 0.0,
             "borrow_usd": 0.0,
             "cost_usd": fill.costs,

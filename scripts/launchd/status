@@ -1,0 +1,3 @@
+#!/bin/bash
+set -euo pipefail
+exec /bin/launchctl print "gui/$(id -u)/com.quantai.phase7"

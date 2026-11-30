@@ -99,3 +99,8 @@ Leverage is now a permanent configurable RESEARCH/SIMULATION requirement (1x-10x
 - Part B (acquisition) is only drafted: new files `data/acquire.py`, `data/providers/{coinbase,alpaca,http}.py`, `config/universe.toml`, calendar edit (+26/-7) exist but have NO tests; `ruff check` reports 6 B023 (loop-variable closures in `acquire.py:317-318`, a real correctness hazard for segment requests); `ruff format` not applied. Do not run acquisition until fixed and tested.
 - Not done: Binance eligibility unresolved (see docs/PERP_DATA_RESEARCH.md); no downloads from any provider; Alpaca untouched.
 - Resume plan: after the reset, `codex-companion task --resume-last --write --model gpt-6.2-sol --effort medium` with a prompt limited to: finish Part B (fix B023, calendar 2000-2021 closures + tests, Coinbase/acquire/Alpaca tests, 1M-row read test), then full suite + ruff. Then Claude verifies Part A+B, runs `acquire --dry-run`, then Tier 0/1 downloads within the 2 GB budget, then the evaluation task.
+
+## Phase 7 T2
+
+- Added immutable hourly Coinbase feed publication, readiness, a restartable 25-second supervisor and a macOS user LaunchAgent template. The official seven-day run still requires explicit paper authorization and a scheduled start.
+- Phase 7 records `robinhood-indicative-spot-v1` with indicative bid/ask fills, explicit zero fees flagged as unverified, and synchronized public Coinbase quote comparisons. See [Operations](docs/OPERATIONS.md).

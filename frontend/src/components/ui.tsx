@@ -12,10 +12,11 @@ export function useInterval(fn: () => void, ms: number | null) {
   }, [ms]);
 }
 
-export type Fetched<T> = { data: T | null; error: string | null; loading: boolean; reload: () => void; updated: number | null };
+export type Fetched<T> = { data: T | null; dataPath: string | null; error: string | null; loading: boolean; reload: () => void; updated: number | null };
 
 export function useFetch<T = any>(path: string | null, refreshMs: number | null = null): Fetched<T> {
   const [data, setData] = useState<T | null>(null);
+  const [dataPath, setDataPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [updated, setUpdated] = useState<number | null>(null);
@@ -27,6 +28,7 @@ export function useFetch<T = any>(path: string | null, refreshMs: number | null 
       .then((d) => {
         if (my !== seq.current) return;
         setData(d);
+        setDataPath(path);
         setError(null);
         setUpdated(Date.now());
       })
@@ -38,7 +40,7 @@ export function useFetch<T = any>(path: string | null, refreshMs: number | null 
     load();
   }, [load]);
   useInterval(load, refreshMs);
-  return { data, error, loading, reload: load, updated };
+  return { data, dataPath, error, loading, reload: load, updated };
 }
 
 /* ---------- layout primitives ---------- */

@@ -1,34 +1,28 @@
 """Deterministic local paper worker and same-window comparison."""
 
 import argparse
-import fcntl
 import hashlib
 import json
+import signal
 import sys
 import time
-from datetime import UTC, datetime
+from contextlib import closing
 from pathlib import Path
+from threading import Event
 
 import pandas as pd
 
-from quant_ai.dashboard.sources import kill_switch_status
 from quant_ai.data.models import BAR_COLUMNS, Timeframe
+from quant_ai.data.providers.base import ProviderError
 from quant_ai.data.store import MarketStore
-from quant_ai.phase7 import engine
+from quant_ai.phase7 import engine, feed, operations
 from quant_ai.phase7.journal import DEFAULT_ROOT as OFFICIAL
 from quant_ai.phase7.journal import Journal
-from quant_ai.phase7.quotes import QUOTE_DIR, CollectorRate, coinbase_close, collect
+from quant_ai.phase7.quotes import QUOTE_DIR, CoinbaseQuotes, CollectorRate, collect
 from quant_ai.phase7.reconcile import reconcile
 from quant_ai.phase7.robinhood import Robinhood
 from quant_ai.research.coinbase_account import _spy_path
 from quant_ai.research.snapshot import verify_snapshot
-
-
-def _switch(root, simulated):
-    local = json.loads((root / "kill_switch.json").read_bytes())
-    if local.get("state") != "clear":
-        return "blocked"
-    return "clear" if simulated else kill_switch_status(Path("data")).get("state")
 
 
 def _report(root, feed, spy_snapshot):
@@ -91,87 +85,60 @@ def _report(root, feed, spy_snapshot):
     }
 
 
-def _step(args, at, *, simulated):
-    try:
-        markets = engine.load_markets(args.feed, at)
-        return engine.tick(
-            args.root,
-            markets,
-            args.start,
-            at,
-            lambda: _switch(args.root, simulated),
-            simulated=simulated,
-            quote_dir=None if simulated else QUOTE_DIR,
-            journal_dir=args.journal_dir,
-            anchors_dir=args.anchors_dir,
-        )
-    except Exception as exc:
-        engine.write_json(
-            args.root / "health.json",
-            {
-                "status": "blocked",
-                "heartbeat": at.isoformat(),
-                "reason": str(exc),
-                "simulated_clock": simulated,
-            },
-        )
-        raise
-
-
-def _run(args):
+def _rehearse(args):
     start = engine.utc(args.start)
     if start != start.floor("h"):
         raise ValueError("paper start must align to a UTC hour")
-    if args.dry_run:
-        if args.root.resolve() == OFFICIAL.resolve() or args.root.resolve().is_relative_to(
-            OFFICIAL.resolve()
-        ):
-            raise ValueError("dry-run needs a separate root outside the official experiment")
-        if not args.as_of:
-            raise ValueError("dry-run needs at least one simulated --as-of")
+    if args.root.resolve().is_relative_to(OFFICIAL.resolve()):
+        raise ValueError("dry-run needs a separate root outside the official experiment")
+    if not args.as_of:
+        raise ValueError("dry-run needs at least one simulated --as-of")
+    with operations.worker_lock(args.root):
         for value in args.as_of:
             at = engine.utc(value)
-            _step(args, at, simulated=True)
-        return
-    if not args.authorize_paper or args.as_of or args.root.resolve() != OFFICIAL.resolve():
-        raise ValueError(
-            "official paper scheduling requires --authorize-paper, the official root and wall time"
-        )
-    print(f"Paper scheduler started. Window {start} to {start + engine.DURATION}.", flush=True)
-    while True:
-        now = pd.Timestamp(datetime.now(UTC))
-        if now >= start + engine.HOUR:
-            slot = min(now.floor("h"), start + engine.DURATION)
-            if now < slot + engine.HOUR:
-                try:
-                    state = _step(args, now, simulated=False)
-                    print(f"Paper heartbeat {now}. Committed through {state['as_of']}.", flush=True)
-                    if engine.utc(state["as_of"]) == start + engine.DURATION:
-                        return
-                except Exception as exc:
-                    print(f"Paper scheduler blocked at {now}. {exc}", flush=True)
-            else:
+            try:
+                markets = engine.load_markets(args.feed, at)
+                engine.tick(
+                    args.root,
+                    markets,
+                    start,
+                    at,
+                    lambda: "clear" if operations._local_clear(args.root) else "blocked",
+                    simulated=True,
+                    journal_dir=args.journal_dir,
+                    anchors_dir=args.anchors_dir,
+                )
+            except Exception as exc:
                 engine.write_json(
                     args.root / "health.json",
                     {
                         "status": "blocked",
-                        "heartbeat": now.isoformat(),
-                        "reason": "paper run expired",
-                        "simulated_clock": False,
+                        "heartbeat": at.isoformat(),
+                        "reason": operations._error(exc),
+                        "simulated_clock": True,
                     },
                 )
-                return
-        else:
-            engine.write_json(
-                args.root / "health.json",
-                {
-                    "status": "waiting",
-                    "heartbeat": now.isoformat(),
-                    "reason": "waiting for first completed tick",
-                    "simulated_clock": False,
-                },
-            )
-        time.sleep(60)
+                raise
+
+
+def _run(args):
+    if args.dry_run:
+        if args.start is None:
+            raise ValueError("dry-run requires --start")
+        _rehearse(args)
+        return
+    if args.as_of:
+        raise ValueError("--as-of requires --dry-run")
+    stop = Event()
+
+    def request_stop(_signum, _frame):
+        stop.set()
+
+    previous = signal.signal(signal.SIGTERM, request_stop)
+    try:
+        operations.run(args, stop=stop)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _journal_options(parser):
@@ -206,6 +173,14 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     quotes = commands.add_parser("quotes")
     quotes.add_argument("--once", action="store_true")
+    quotes.add_argument("--quote-dir", type=Path, default=QUOTE_DIR)
+    producer = commands.add_parser("feed")
+    producer.add_argument("--feed", type=Path, required=True)
+    readiness = commands.add_parser("readiness")
+    _journal_options(readiness)
+    readiness.add_argument("--feed", type=Path, required=True)
+    readiness.add_argument("--quote-dir", type=Path)
+    readiness.add_argument("--skip-robinhood-probe", action="store_true")
     journal = commands.add_parser("journal")
     actions = journal.add_subparsers(dest="action", required=True)
     for name in ("verify", "anchor", "export"):
@@ -219,7 +194,8 @@ def main():
         command.add_argument("--feed", type=Path, required=True)
         if name == "run":
             _journal_options(command)
-            command.add_argument("--start", required=True)
+            command.add_argument("--start")
+            command.add_argument("--quote-dir", type=Path)
             command.add_argument("--as-of", action="append")
             command.add_argument("--dry-run", action="store_true")
             command.add_argument("--authorize-paper", action="store_true")
@@ -232,39 +208,36 @@ def main():
         if args.command in {"journal", "reconcile"}:
             _audit_command(args)
         elif args.command == "quotes":
-            client = Robinhood(rate=CollectorRate(QUOTE_DIR))
-            while True:
-                rows = collect(
-                    client,
-                    engine.SYMBOLS,
-                    QUOTE_DIR,
-                    lambda symbol, at: coinbase_close(Path("data"), symbol, at),
-                )
-                for row in rows:
-                    print(f"{row['symbol']} {row['bid']} {row['ask']}", flush=True)
-                if args.once:
-                    break
-                time.sleep(25)
+            client = Robinhood(rate=CollectorRate(args.quote_dir))
+            with closing(CoinbaseQuotes()) as coinbase:
+                while True:
+                    began = time.monotonic()
+                    rows = collect(client, engine.SYMBOLS, args.quote_dir, coinbase)
+                    for row in rows:
+                        print(f"{row['symbol']} {row['bid']} {row['ask']}", flush=True)
+                    if args.once:
+                        break
+                    time.sleep(max(0, operations.POLL_SECONDS - (time.monotonic() - began)))
+        elif args.command == "feed":
+            print(engine._json(feed.refresh(args.feed)))
+        elif args.command == "readiness":
+            try:
+                result = operations.readiness(args)
+            except (OSError, ValueError) as exc:
+                result = {"ready": False, "checks": {"settings": {"status": "fail", "details": str(exc)}}}
+            print(engine._json(result))
+            if not result["ready"]:
+                raise SystemExit(1)
         elif args.command == "report":
             report = _report(args.root, args.feed, args.spy_snapshot)
             if args.save:
                 engine.write_json(args.root / "report.json", report)
             print(engine._json(report))
         else:
-            if args.dry_run and (
-                args.root.resolve() == OFFICIAL.resolve()
-                or args.root.resolve().is_relative_to(OFFICIAL.resolve())
-            ):
-                raise ValueError("dry-run needs a separate root outside the official experiment")
-            if not args.dry_run and (not args.authorize_paper or args.root.resolve() != OFFICIAL.resolve()):
-                raise ValueError("official paper scheduling requires --authorize-paper and the official root")
-            args.root.mkdir(parents=True, exist_ok=True)
-            with (args.root / "worker.lock").open("a") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                _run(args)
+            _run(args)
     except KeyboardInterrupt:
         parser.exit(130)
-    except (OSError, ValueError, ArithmeticError) as exc:
+    except (OSError, ProviderError, ValueError, ArithmeticError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
 
 

@@ -126,11 +126,14 @@ def test_trade_economics_and_provenance(paper, outcome, reason, raw_exit, order_
     assert exit_fill["observed_price"] == raw_exit
     assert exit_fill["price_basis"] == "ASSUMED"
     assert exit_fill["original_bid"] is None
-    # Compute a known answer from fixture prices and the documented spot fee model.
     quantity = entry["quantity"]
-    entry_price, exit_price = 100 * 1.003, raw_exit * 0.997
-    fee = 0.10 + quantity * (entry_price + exit_price) * 0.006
-    net = quantity * (exit_price - entry_price) - fee
+    entry_price, exit_price = 100 * 1.011, raw_exit * 0.989
+    net = quantity * (exit_price - entry_price)
+    assert entry["fee_usd"] == exit_fill["fee_usd"] == 0
+    assert entry["cost_version"] == exit_fill["cost_version"] == engine.COST_VERSION
+    assert entry["flags"] == exit_fill["flags"] == [engine.FEE_FLAG]
+    assert entry["spread_usd"] == pytest.approx(quantity * 100 * 0.0095)
+    assert entry["slippage_usd"] == pytest.approx(quantity * 100 * 0.0015)
     assert exit_fill["gross_pnl_usd"] == pytest.approx(quantity * (raw_exit - 100))
     assert exit_fill["net_pnl_usd"] == pytest.approx(net)
     assert book["cash"] == pytest.approx(100 + net)
@@ -145,13 +148,24 @@ def test_quote_backing_and_cli_exports(paper, tmp_path, monkeypatch, capsys):
         def best_bid_ask(self, _):
             return {"BTC/USD": BidAsk(99.99, 100.01)}
 
-    collect(Fake(), ("BTC/USD",), quotes, lambda *_: None, clock=lambda: START)
+    collect(
+        Fake(),
+        ("BTC/USD",),
+        quotes,
+        lambda _: (BidAsk(99.8, 100.2), START - engine.HOUR / 1800),
+        clock=lambda: START,
+    )
     step(FIRST, quotes=quotes)
     _cli(monkeypatch, root, journal, "journal", "export", "--format", "json")
     records = json.loads(capsys.readouterr().out)
     fill = next(row["payload"] for row in records if row["kind"] == "fill")
     observation = next(row["payload"] for row in records if row["event_id"] == fill["observation_id"])
     assert fill["price_basis"] == "QUOTE_BACKED"
+    assert fill["fee_usd"] == 0
+    assert fill["flags"] == [engine.FEE_FLAG]
+    assert fill["cost_version"] == engine.COST_VERSION
+    assert observation["quote_age_seconds"] == 0
+    assert observation["coinbase_quote"]["age_seconds"] == 2
     assert fill["original_bid"] == observation["bid"] == 99.99
     assert fill["original_ask"] == observation["ask"] == 100.01
     assert fill["quote_ts"] == observation["quote_received_at"] == START.isoformat()

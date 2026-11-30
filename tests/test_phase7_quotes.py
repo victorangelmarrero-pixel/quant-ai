@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from quant_ai.phase7 import robinhood
-from quant_ai.phase7.quotes import BidAsk, coinbase_close, collect, event_quotes, summary
+from quant_ai.phase7.quotes import BidAsk, CoinbaseQuotes, collect, event_quotes, summary
 from quant_ai.phase7.robinhood import BEST, ESTIMATED, PAIRS, QuoteError, RateLimit, Robinhood
 
 NOW = datetime(2025, 6, 1, tzinfo=UTC)
@@ -99,13 +99,16 @@ def test_signature_allowlist_and_secret_free_collector(tmp_path, credentials, ca
         client,
         SYMBOLS,
         tmp_path,
-        lambda symbol, at: (99, NOW - timedelta(seconds=61), "1m", False) if symbol == "BTC/USD" else None,
+        lambda symbol: (BidAsk(98.9, 99.1), NOW + timedelta(seconds=2 if symbol == "BTC/USD" else 11)),
         clock=lambda: NOW,
     )
     assert targets[-1] == BEST + "?symbol=BTC-USD&symbol=ETH-USD"
     assert rows[0]["spread_bps"] == pytest.approx(200)
-    assert rows[0]["coinbase"]["mid_difference_bps"] == pytest.approx((100 / 99 - 1) * 10_000)
-    assert rows[0]["coinbase"]["stale"] is True and rows[1]["coinbase"] is None
+    assert rows[0]["coinbase_quote"]["mid_difference_bps"] == pytest.approx((100 / 99 - 1) * 10_000)
+    assert rows[0]["coinbase_quote"]["age_seconds"] == 2
+    assert rows[0]["coinbase_quote"]["stale"] is False
+    assert rows[1]["coinbase_quote"]["stale"] is True
+    assert rows[1]["coinbase_quote"]["mid_difference_bps"] is None
     observed = summary(tmp_path, SYMBOLS, NOW + timedelta(seconds=61))
     assert len(observed) == 2 and observed[0]["stale"] is True
     captured = capsys.readouterr()
@@ -187,18 +190,22 @@ def test_selection_uses_receipt_time_and_inclusive_age_across_midnight(tmp_path)
     }
 
 
-def test_coinbase_close_reads_only_completed_parquet(tmp_path):
-    from pandas import DataFrame
+def test_coinbase_comparison_uses_public_ticker_and_local_receipt(tmp_path):
+    def transport(url, headers):
+        assert url == "https://api.exchange.coinbase.com/products/BTC-USD/ticker"
+        assert set(headers) == {"User-Agent"}
+        return 200, {"bid": "99", "ask": "101", "time": "2021-01-01T00:00:00Z"}
 
-    from quant_ai.data.models import Timeframe
-    from quant_ai.data.store import MarketStore
+    assert CoinbaseQuotes(transport=transport, clock=lambda: NOW)("BTC/USD") == (BidAsk(99, 101), NOW)
 
-    store = MarketStore(tmp_path / "snapshots" / "coinbase-phase6d", read_only=True)
-    path = store.path("coinbase", "BTC/USD", Timeframe.M1)
-    path.parent.mkdir(parents=True)
-    DataFrame({"ts": [NOW - timedelta(minutes=1), NOW], "close": [99, 200]}).to_parquet(path)
-    assert coinbase_close(tmp_path, "BTC/USD", NOW) == (99, NOW, "1m", True)
-    assert sorted(tmp_path.rglob("*.duckdb")) == []
+    class Fake:
+        def best_bid_ask(self, _):
+            return {"BTC/USD": BidAsk(99, 101)}
+
+    unavailable = CoinbaseQuotes(transport=lambda *_: (503, None))
+    (row,) = collect(Fake(), ("BTC/USD",), tmp_path, unavailable, clock=lambda: NOW)
+    assert row["coinbase_quote"] is None
+    assert len(summary(tmp_path, SYMBOLS, NOW)) == 1
 
 
 def test_repository_has_no_credential_shaped_material():
@@ -256,7 +263,15 @@ def test_quotes_once_prints_only_symbol_bid_and_ask(tmp_path, monkeypatch, capsy
 
     monkeypatch.setattr(cli, "Robinhood", lambda **_: Fake())
     monkeypatch.setattr(cli, "QUOTE_DIR", tmp_path)
-    monkeypatch.setattr(cli, "coinbase_close", lambda *_: None)
+
+    class NoComparison:
+        def __call__(self, _):
+            return None
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "CoinbaseQuotes", NoComparison)
     monkeypatch.setattr(sys, "argv", ["phase7", "quotes", "--once"])
     cli.main()
     captured = capsys.readouterr()

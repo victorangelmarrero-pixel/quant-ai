@@ -75,7 +75,7 @@ def call(base, path, method="GET", body=None, headers=None):
         return e.code, json.loads(e.read() or b"null")
 
 
-async def _asgi_call(path, method, body, headers):
+async def _asgi_call(path, method, body, headers, *, raw=False):
     """Exercise the same ASGI routes when the test sandbox denies localhost bind."""
     url = urllib.parse.urlsplit(path)
     request_headers = {"host": "localhost", "content-type": "application/json"}
@@ -109,7 +109,7 @@ async def _asgi_call(path, method, body, headers):
             response.extend(message.get("body", b""))
 
     await api_app.app(scope, receive, send)
-    return status, json.loads(response or b"null")
+    return status, bytes(response) if raw else json.loads(response or b"null")
 
 
 LOCAL = {"X-Quant-Local": "1"}

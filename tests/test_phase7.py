@@ -159,6 +159,6 @@ def test_experimental_next_open_fill_and_trade_reconcile_to_paper_ledger(tmp_pat
         assert entry["quote_received_at"] == (START - age).isoformat()
     else:
         assert trade["entry_quote_source"] == trade["exit_quote_source"] == "ASSUMED"
-        assert entry["fill_price"] == pytest.approx(100 * 1.003)
-        assert exit_fill["fill_price"] == pytest.approx(120 * 0.997)
+        assert entry["fill_price"] == pytest.approx(100 * 1.011)
+        assert exit_fill["fill_price"] == pytest.approx(120 * 0.989)
         assert entry["quote_received_at"] is None

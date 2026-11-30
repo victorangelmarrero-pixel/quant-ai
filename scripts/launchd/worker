@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+# launchd opens these descriptors before exec. Copy and truncate in place.
+# The Python supervisor writes its continuous output to a separate rotating log.
+for log in data/logs/phase7-launchd.{out,err}.log; do
+  if [[ -f "$log" ]] && [[ "$(/usr/bin/stat -f %z "$log")" -ge 1048576 ]]; then
+    /bin/cp "$log" "$log.1"
+    : > "$log"
+  fi
+done
+
+exec /usr/bin/caffeinate -i .venv/bin/python -u -m quant_ai.phase7 run \
+  --root data/paper/phase7 --feed data/paper/phase7-feed --authorize-paper --start "$1"

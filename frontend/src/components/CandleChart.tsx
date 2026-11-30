@@ -12,7 +12,10 @@ import {
   createChart,
   createSeriesMarkers,
 } from "lightweight-charts";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { money } from "../format";
+import { TradeMarker, trackerLink } from "../trades";
+import { markerLabel, tradeOverlay } from "./TradeOverlay";
 
 // Charting by TradingView Lightweight Charts(TM) - Apache-2.0, https://www.tradingview.com/lightweight-charts/
 export type Bar = { t: number; o: number; h: number; l: number; c: number; v: number };
@@ -82,6 +85,7 @@ export default function CandleChart({
   ind,
   levels,
   markers,
+  executions,
   onCrosshair,
 }: {
   bars: Bar[];
@@ -90,6 +94,7 @@ export default function CandleChart({
   ind: Indicators;
   levels: Level[];
   markers: Marker[];
+  executions: TradeMarker[];
   onCrosshair: (o: Ohlc) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -98,6 +103,9 @@ export default function CandleChart({
   const extras = useRef<ISeriesApi<any>[]>([]);
   const lines = useRef<IPriceLine[]>([]);
   const markerApi = useRef<ISeriesMarkersPluginApi<any> | null>(null);
+  const overlay = useRef<ReturnType<typeof tradeOverlay> | null>(null);
+  const [hovered, setHovered] = useState<TradeMarker[]>([]);
+  const [pinned, setPinned] = useState<TradeMarker[]>([]);
   const cb = useRef(onCrosshair);
   cb.current = onCrosshair;
   const fitted = useRef<string>("");
@@ -115,10 +123,14 @@ export default function CandleChart({
     chart.current = c;
     candle.current = c.addSeries(CandlestickSeries, { upColor: UP, downColor: DOWN, borderUpColor: UP, borderDownColor: DOWN, wickUpColor: UP, wickDownColor: DOWN, priceLineColor: "#4c8dff" });
     markerApi.current = createSeriesMarkers(candle.current, []);
+    overlay.current = tradeOverlay(c, candle.current);
     c.subscribeCrosshairMove((p) => {
       const d: any = p.seriesData.get(candle.current as any);
       cb.current(d ? { o: d.open, h: d.high, l: d.low, c: d.close } : null);
+      const hits = overlay.current?.hit(p.paneIndex === 0 ? p.point : undefined) ?? [];
+      setHovered((previous) => previous.length === hits.length && previous.every((marker, i) => marker === hits[i]) ? previous : hits);
     });
+    c.subscribeClick((p) => setPinned(overlay.current?.hit(p.paneIndex === 0 ? p.point : undefined) ?? []));
     return () => {
       c.remove();
       chart.current = null;
@@ -189,5 +201,41 @@ export default function CandleChart({
     markerApi.current?.setMarkers(ms as any);
   }, [levels, markers, bars, tf, equity]);
 
-  return <div ref={host} className="absolute inset-0" />;
+  useEffect(() => {
+    const barSeconds = tf === "1h" ? 3600 : tf === "5m" ? 300 : 60;
+    const first = bars[0]?.t;
+    const end = (bars[bars.length - 1]?.t ?? 0) + barSeconds;
+    const points = tf === "1d" || first === undefined ? [] : executions.flatMap((marker) => {
+      const stamp = Date.parse(marker.timestamp) / 1000;
+      return stamp >= first && stamp <= end ? [{ marker, time: timeOf(stamp, false, equity) }] : [];
+    });
+    overlay.current?.setData(points);
+    setHovered([]);
+  }, [bars, executions, tf, equity]);
+
+  const current = pinned.length ? pinned.flatMap((marker) => {
+    const updated = executions.find((execution) => execution.trade_id === marker.trade_id && execution.leg === marker.leg);
+    return updated ? [updated] : [];
+  }) : hovered;
+
+  return (
+    <>
+      <div ref={host} className="absolute inset-0" />
+      {tf !== "1d" && current.length > 0 && (
+        <div className={`absolute top-2 left-2 z-20 max-h-[85%] max-w-[80%] overflow-auto bg-raise border border-line2 p-2 text-xs shadow-xl ${pinned.length ? "" : "pointer-events-none"}`}>
+          {pinned.length > 0 && <button className="btn float-right ml-2" onClick={() => setPinned([])}>Close</button>}
+          {current.map((marker) => (
+            <div key={`${marker.trade_id}:${marker.leg}`} className="mb-1">
+              <div className="font-semibold">{markerLabel(marker)} · {marker.asset} · ${marker.price}</div>
+              <div className="text-mute num">{marker.timestamp.replace("T", " ").replace("+00:00", " UTC")}</div>
+              <div>{marker.source_label} · {marker.portfolio} · {marker.price_basis}</div>
+              <div>{marker.reason.replaceAll("_", " ")} · net {money(marker.net_pnl_usd, true, 4)}</div>
+              <a href={trackerLink(marker.trade_id)} tabIndex={pinned.length ? 0 : -1} className="text-info hover:underline">Open in Trade Tracker</a>
+            </div>
+          ))}
+          {!pinned.length && <div className="text-mute">Click marker to open trade details</div>}
+        </div>
+      )}
+    </>
+  );
 }

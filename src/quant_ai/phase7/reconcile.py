@@ -305,9 +305,9 @@ def _load_json(path, errors):
         return {}
 
 
-def reconcile(root, journal):
+def reconcile(root, journal, *, wait=True):
     errors = []
-    with journal.locked() as (_, records):
+    with journal.locked(wait=wait) as (_, records):
         journal.check_anchors(records)
         accounts = _rebuild(records, errors)
         state = _load_json(root / "state.json", errors)

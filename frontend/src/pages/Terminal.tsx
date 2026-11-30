@@ -4,10 +4,13 @@ import CandleChart, { Bar, Indicators, Level, Marker, Ohlc } from "../components
 import { Chip, Details, Empty, ErrorBox, Freshness, Loading, Panel, Seg, Splitter, Stat, useFetch, useSize } from "../components/ui";
 import { NA, isNum, money, num, pct, price, shortTime, tone, utcTime } from "../format";
 import { useApp } from "../state";
+import { PHASE7, TradeMarker, TradeMarkers } from "../trades";
 
 const TFS = ["1m", "5m", "1h", "1d"] as const;
 const TF_LABEL: Record<string, string> = { "1m": "1m", "5m": "5m", "1h": "1H", "1d": "1D" };
 const CLASS_LABEL: Record<string, string> = { equity: "Stocks", etf: "ETFs", crypto: "Crypto", leveraged_etf: "Leveraged" };
+const NO_EXECUTIONS: TradeMarker[] = [];
+const portfolioKey = (row: Pick<TradeMarker, "source" | "portfolio">) => JSON.stringify([row.source, row.portfolio]);
 
 export default function Terminal() {
   const { mode, symbol, paper, research } = useApp();
@@ -120,6 +123,14 @@ function ChartPanel({ acct }: { acct: any }) {
   const [ind, setInd] = useState<Indicators>({ sma20: true, sma50: false, ema200: false, bb: false, rsi: false, vol: true });
   const [ohlc, setOhlc] = useState<Ohlc>(null);
   const [menu, setMenu] = useState(false);
+  const [overlay, setOverlay] = useState<string | null>(null);
+  const recorded = useFetch<TradeMarkers>(`${PHASE7}/trades/markers?asset=${encodeURIComponent(symbol)}`, 30_000);
+  const activeRecords = !recorded.error && recorded.data?.asset === symbol ? recorded.data : null;
+  const firstPortfolio = activeRecords?.portfolios[0];
+  const selectedPortfolio = overlay ?? (firstPortfolio ? portfolioKey(firstPortfolio) : "");
+  const executions = useMemo(() => selectedPortfolio && activeRecords
+    ? activeRecords.markers.filter((marker) => portfolioKey(marker) === selectedPortfolio) : NO_EXECUTIONS,
+  [selectedPortfolio, activeRecords]);
   const bars = useFetch<any>(`/api/bars?symbol=${encodeURIComponent(symbol)}&tf=${tf}&limit=${tf === "1d" ? 2500 : 1500}`, tf === "1d" ? 300_000 : 60_000);
   const meta = watchlist.data?.items?.find((i: any) => i.symbol === symbol);
   const isEquity = meta ? meta.asset_class !== "crypto" : !symbol.includes("/");
@@ -200,6 +211,29 @@ function ChartPanel({ acct }: { acct: any }) {
       }
     >
       <div className="h-full flex flex-col min-h-0">
+        {(activeRecords?.portfolios.length || recorded.error) && (
+          <div className="flex flex-wrap gap-2 items-center px-3 py-1 border-b border-line shrink-0 text-xs text-mute">
+            {recorded.error ? <span>Phase 7 trade markers unavailable</span> : (
+              <>
+                <label className="flex items-center gap-2">
+                  Phase 7 executions
+                  <select className="input max-w-[280px]" value={executions.length ? selectedPortfolio : ""} onChange={(event) => {
+                    setOverlay(event.target.value);
+                    if (event.target.value && tf === "1d") setTf("1h");
+                  }}>
+                    <option value="">Off</option>
+                    {activeRecords?.portfolios.map((row) => (
+                      <option key={portfolioKey(row)} value={portfolioKey(row)}>{row.source_label} · {row.portfolio}</option>
+                    ))}
+                  </select>
+                </label>
+                {tf === "1d" && executions.length > 0 && (
+                  <button className="btn" onClick={() => setTf("1h")}>Show exact times on 1H</button>
+                )}
+              </>
+            )}
+          </div>
+        )}
         <div className="flex items-center gap-4 px-3 h-7 border-b border-line text-xs num shrink-0">
           {shown ? (
             <>
@@ -222,7 +256,7 @@ function ChartPanel({ acct }: { acct: any }) {
           ) : list.length === 0 ? (
             <Empty title={`No ${TF_LABEL[tf]} bars stored for ${symbol}`}>This timeframe has not been acquired for this symbol yet. Try another timeframe.</Empty>
           ) : (
-            <CandleChart key={`${symbol}|${tf}|${ind.rsi}`} bars={list} tf={tf} equity={isEquity} ind={ind} levels={levels} markers={markers} onCrosshair={setOhlc} />
+            <CandleChart key={`${symbol}|${tf}|${ind.rsi}`} bars={list} tf={tf} equity={isEquity} ind={ind} levels={levels} markers={markers} executions={executions} onCrosshair={setOhlc} />
           )}
         </div>
       </div>
@@ -243,9 +277,12 @@ function Watchlist({ collapse }: { collapse: () => void }) {
       className="flex-1 border-l-0 border-t-0"
       title="Watchlist"
       right={
-        <button className="btn-ghost btn !px-1.5" onClick={collapse} title="Collapse panel">
-          ◂
-        </button>
+        <>
+          <a className="text-info hover:underline" href="#trade-tracker">Trade Tracker</a>
+          <button className="btn-ghost btn !px-1.5" onClick={collapse} title="Collapse panel">
+            ◂
+          </button>
+        </>
       }
     >
       <div className="h-full flex flex-col min-h-0">

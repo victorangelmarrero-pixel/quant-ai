@@ -1,0 +1,60 @@
+#!/bin/bash
+set -euo pipefail
+repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
+label=com.quantai.phase7
+domain="gui/$(id -u)"
+destination="$HOME/Library/LaunchAgents/$label.plist"
+
+render() {
+  "$repo/.venv/bin/python" - "$repo" "$1" "$2" "${3:-render}" <<'PY'
+import json
+import plistlib
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+repo, start, output, action = sys.argv[1:]
+stamp = datetime.strptime(start, "%Y-%m-%dT%H:00:00Z").replace(tzinfo=UTC)
+if stamp.strftime("%Y-%m-%dT%H:00:00Z") != start:
+    raise SystemExit("Use UTC format YYYY-MM-DDTHH:00:00Z for START.")
+if action == "install":
+    schedule = Path(repo) / "data/paper/phase7/schedule.json"
+    if schedule.exists():
+        persisted = datetime.fromisoformat(json.loads(schedule.read_bytes())["start"])
+        if stamp != persisted:
+            raise SystemExit("START differs from the persisted paper schedule.")
+    elif stamp <= datetime.now(UTC):
+        raise SystemExit("The first paper schedule requires a future START.")
+template = Path(repo) / "scripts/launchd/com.quantai.phase7.plist"
+with template.open("rb") as stream:
+    properties = plistlib.load(stream)
+for key in ("WorkingDirectory", "StandardOutPath", "StandardErrorPath"):
+    properties[key] = properties[key].replace("@REPO@", repo)
+properties["ProgramArguments"] = [
+    properties["ProgramArguments"][0].replace("@REPO@", repo), start
+]
+with Path(output).open("wb") as stream:
+    plistlib.dump(properties, stream)
+PY
+  /usr/bin/plutil -lint "$2"
+}
+
+if [[ "${1:-}" == --render && "$#" -eq 3 ]]; then
+  render "$2" "$3"
+  exit
+fi
+if [[ "$#" -ne 1 ]]; then
+  echo "Usage: $0 START | $0 --render START OUTPUT" >&2
+  exit 2
+fi
+if [[ -e "$destination" ]] || /bin/launchctl print "$domain/$label" >/dev/null 2>&1; then
+  echo "Phase 7 agent is already installed or loaded. Use status or uninstall." >&2
+  exit 1
+fi
+
+stage="$(mktemp)"
+trap 'rm -f "$stage"' EXIT
+render "$1" "$stage" install
+mkdir -p "$repo/data/logs" "$(dirname "$destination")"
+/usr/bin/install -m 600 "$stage" "$destination"
+/bin/launchctl bootstrap "$domain" "$destination"

@@ -29,7 +29,7 @@ QUANT_AI_DATA_DIR=/tmp/qa-demo scripts/run_terminal.sh
   the research run's own SPY benchmark is price-only and is labelled "price only".
 
 ## Layout
-`src/quant_ai/api/` (FastAPI, reason translations) · `frontend/src/` (`pages/Terminal|StrategyLab|Portfolio|Risk|System|PaperLab`, `components/`, `state.tsx`).
+`src/quant_ai/api/` (FastAPI, reason translations) · `frontend/src/` (`pages/Terminal|StrategyLab|Portfolio|Risk|System|PaperLab|TradeTracker`, `components/`, `state.tsx`).
 Design tokens live in `frontend/tailwind.config.js` and `src/index.css` (flat panels, 1px borders, 12.5px base type, tabular numerals, one accent colour).
 Panels: bottom panel and right column are draggable (sizes persist in localStorage) and collapsible.
 
@@ -55,3 +55,23 @@ Inspiration from TradingView, Robinhood Legend and Interactive Brokers is limite
 Paper Lab reads Phase 7 portfolios, equity curves, fill reasons and quote sources, benchmarks, quote comparisons and heartbeat through GET endpoints under `/api/phase7/`. It reads the official paper directory by default. Set `QUANT_AI_PHASE7_ROOT` to an isolated rehearsal directory to view **SIMULATED REHEARSAL** results. Use `phase7 report --save` with the existing report arguments to publish benchmarks for the current checkpoint. If the checkpoint advances, the comparison stays unavailable until a matching report is saved.
 
 The separate collector uses the read-only Keychain credential with a GET-only market-data allowlist. The Terminal reads its local cache. For supervisor verification, run `python -m quant_ai.phase7 quotes --once` from the repo with the project environment active. Successful stdout contains only symbols and bid/ask prices. See [Phase 7 plan](PHASE7_PLAN.md) for credential setup and live verification limits.
+
+## Trade Tracker
+
+Open **Trade Tracker** from the Terminal watchlist sidebar or the top navigation. The table shows open and closed simulated trades with equal visibility for wins and losses. Search by trade ID, asset, or reason. Filter by portfolio, starting capital, strategy, asset, direction, outcome, source, and UTC entry date. Click a column header to sort all matches, and expand a row to inspect entry and exit fills, quote provenance, itemized costs, balances, configuration and the linked journal records with their hashes. UTC is the default display zone. The Puerto Rico option uses `America/Puerto_Rico` and applies to the timestamps in the tracker. Entry date filters and exports always use UTC.
+
+Forward paper, simulated rehearsal and historical backtest each have their own summary over all matching rows. Net P&L and win rate use closed trades. Recorded costs include costs already incurred on open trades. A completed worker checkpoint supplies the source for existing Phase 7 records. Standalone journals need explicit `source` values on fills and unique trade IDs across sources. The research engine does not currently emit historical per-trade journal records, so the backtest view is empty unless a labeled journal supplies them.
+
+On an intraday Terminal chart, choose a source and portfolio under **Phase 7 executions**. BUY and SELL symbols show simulated execution prices and timestamps. Stop and take-profit fills have distinct markers, with entry and exit points joined when both fall within the loaded chart data. Hover for execution details or click to pin the tooltip and open that trade in the tracker. The daily chart offers a switch to 1H for exact intraday placement. For bar-based exits, the plotted time is the recorded simulation timestamp.
+
+The tracker and chart use read-only GET endpoints under `/api/phase7/`.
+
+| Path | Result |
+|---|---|
+| `/trades` | Filtered rows, pagination, filter options and totals per source. Query keys are `portfolio`, `capital`, `strategy`, `asset`, `start`, `end`, `direction`, `outcome`, `source`, `q`, `sort`, `order`, `page`, and `limit`. Dates are inclusive, and timestamp bounds require an explicit offset. |
+| `/trades/{trade_id}` | Linked opening accounting, signals and observations, orders, fills, tick accounting and recorded adaptive bracket updates. A protective exit may have no separate strategy signal. |
+| `/trades/export?format=csv\|json` | All matching trade rows in the selected sort order, with source labels. JSON also includes per-source totals and the journal head. |
+| `/trades/markers?asset=BTC%2FUSD` | Exact simulated executions, optionally narrowed by `portfolio` and `source`. |
+| `/verify` | Journal hash-chain and anchor status, plus reconciliation against the worker checkpoint and portfolio mirrors when available. The tracker compares the verified head to its current list. |
+
+For relocated journals or anchors, set `QUANT_AI_PHASE7_JOURNAL_DIR` and `QUANT_AI_PHASE7_ANCHORS_DIR` to match the worker's paths. The default journal is in the `journal/` subdirectory of `QUANT_AI_PHASE7_ROOT` or the default Phase 7 root. The API refuses trade reads when a verified chain has a pending or inconsistent worker checkpoint.

@@ -7,6 +7,7 @@ import { AppProvider, useApp } from "./state";
 
 const StrategyLab = lazy(() => import("./pages/StrategyLab"));
 const PaperLab = lazy(() => import("./pages/PaperLab"));
+const TradeTracker = lazy(() => import("./pages/TradeTracker"));
 const Portfolio = lazy(() => import("./pages/Portfolio"));
 const Risk = lazy(() => import("./pages/Risk"));
 const System = lazy(() => import("./pages/System"));
@@ -16,13 +17,14 @@ const PAGES = [
   ["lab", "Strategy Lab"],
   ["portfolio", "Portfolio"],
   ["paper-lab", "Paper Lab"],
+  ["trade-tracker", "Trade Tracker"],
   ["risk", "Risk"],
   ["system", "System"],
 ] as const;
 type Page = (typeof PAGES)[number][0];
 
 function useHashPage(): [Page, (p: Page) => void] {
-  const read = (): Page => (PAGES.find((p) => p[0] === location.hash.slice(1))?.[0] ?? "terminal") as Page;
+  const read = (): Page => (PAGES.find((p) => p[0] === location.hash.slice(1).split("?")[0])?.[0] ?? "terminal") as Page;
   const [page, setPage] = useState<Page>(read);
   useEffect(() => {
     const f = () => setPage(read());
@@ -117,6 +119,7 @@ function Shell() {
           {page === "lab" && <StrategyLab />}
           {page === "portfolio" && <Portfolio />}
           {page === "paper-lab" && <PaperLab />}
+          {page === "trade-tracker" && <TradeTracker />}
           {page === "risk" && <Risk />}
           {page === "system" && <System />}
         </Suspense>
