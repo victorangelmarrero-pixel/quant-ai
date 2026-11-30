@@ -285,3 +285,18 @@ def test_assumed_fills_costs_and_flat_on_early_close(setup, monkeypatch, miss_cl
     if not miss_close:
         report = _equity_report(args.root, args.feed)
         assert report["benchmarks"]["equal_weight_buy_and_hold"]["net_return"] == 0
+
+
+def test_early_close_partial_final_bar_fallback():
+    from datetime import UTC, datetime
+
+    import pandas as pd
+
+    from quant_ai.phase7.equity_feed import _before_partial_final
+
+    # 2026-11-27 is an early-close (13:00 ET); the 12:30 ET bar is a half-hour partial bar.
+    partial = pd.Timestamp(datetime(2026, 11, 27, 17, 30, tzinfo=UTC))
+    assert _before_partial_final(partial) == pd.Timestamp(datetime(2026, 11, 27, 16, 30, tzinfo=UTC))
+    regular = pd.Timestamp(datetime(2026, 11, 25, 20, 30, tzinfo=UTC))  # 15:30 ET full session partial?
+    assert _before_partial_final(pd.Timestamp(datetime(2026, 11, 25, 19, 30, tzinfo=UTC))) is None
+    assert regular is not None

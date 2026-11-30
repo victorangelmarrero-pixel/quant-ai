@@ -8,7 +8,14 @@ import pandas as pd
 
 from quant_ai.backtest.engine import SPLIT_ADJUSTED, MarketSeries
 from quant_ai.dashboard.calc import benchmark_curve
-from quant_ai.data.calendar import NY, bar_end_times, expected_bar_starts, latest_complete_bar_start
+from quant_ai.data.calendar import (
+    NY,
+    bar_end_times,
+    expected_bar_starts,
+    latest_complete_bar_start,
+    session_bar_starts,
+    session_bounds,
+)
 from quant_ai.data.models import BAR_COLUMNS, AssetClass, Timeframe
 from quant_ai.data.providers.yahoo import YahooProvider
 from quant_ai.data.validation import row_integrity_mask, utc_timestamps
@@ -120,6 +127,18 @@ def refresh(directory: Path, *, provider=None, clock=_now):
         return {"source": "YAHOO_INDICATIVE", "fetched_at": received.isoformat(), "rows": len(batch)}
 
 
+def _before_partial_final(latest):
+    """Previous hourly bar start when `latest` is a partial final bar (early close), else None."""
+    day = latest.astimezone(NY).date()
+    starts = session_bar_starts(day, Timeframe.H1)
+    bounds = session_bounds(day)
+    if len(starts) < 2 or starts[-1] != latest or bounds is None:
+        return None
+    if bounds[1] - latest >= pd.Timedelta(hours=1):
+        return None
+    return pd.Timestamp(starts[-2])
+
+
 def hourly(batch, at, profile, *, slot=None):
     """Require the NYSE grid, expected last bar and timely receipt of live slot data."""
     latest = latest_complete_bar_start(AssetClass.EQUITY, Timeframe.H1, at)
@@ -130,7 +149,9 @@ def hourly(batch, at, profile, *, slot=None):
         frame = _series(batch, symbol, Timeframe.H1)
         _validate(frame, Timeframe.H1)
         frame = frame.loc[(frame.ts <= latest) & (frame.fetched_at <= at)].reset_index(drop=True)
-        if frame.empty or frame.ts.iloc[-1] != latest:
+        if slot is None and not frame.empty and frame.ts.iloc[-1] == _before_partial_final(latest):
+            pass  # Yahoo omits the final partial half-hour bar of early-close sessions
+        elif frame.empty or frame.ts.iloc[-1] != latest:
             raise ValueError(f"{symbol} lacks the latest completed Yahoo bar")
         if slot is None:
             end = bar_end_times(frame.tail(1), kind, Timeframe.H1).iloc[0]
