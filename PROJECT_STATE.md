@@ -106,3 +106,6 @@ Leverage is now a permanent configurable RESEARCH/SIMULATION requirement (1x-10x
 
 - Added immutable hourly Coinbase feed publication, readiness, a restartable 25-second supervisor and a macOS user LaunchAgent template. The official seven-day run still requires explicit paper authorization and a scheduled start.
 - Phase 7 records `robinhood-indicative-spot-v1` with indicative bid/ask fills, explicit zero fees flagged as unverified, and synchronized public Coinbase quote comparisons. See [Operations](docs/OPERATIONS.md).
+
+## 2026-11-30 launch status
+- Crypto paper worker: LaunchAgent `com.quantai.phase7`, root data/paper/phase7, scheduled start 2026-11-30T07:00:00Z (first tick 08:00Z). Equity worker: `com.quantai.phase7equity`, root data/paper/phase7-equity, activates at the 09:30 ET open on 2026-11-30 if readiness passes (else next session). Dashboard with Trade Tracker on http://127.0.0.1:8766 (old 8765 instance untouched, lacks tracker routes). See docs/OPERATIONS.md and docs/REQUIREMENTS_TRACEABILITY.md.

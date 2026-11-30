@@ -6,7 +6,7 @@ Basis: file survey, PROJECT_STATE.md, docs/PHASE7_PLAN.md, `pytest` (all pass), 
 | # | Requirement | Status | Evidence / gap |
 |---|---|---|---|
 | 1 | Market data acquisition + validation (US cached, Coinbase, Yahoo snapshot) | PARTIAL | Historical snapshots exist; data/ohlcv is static. No continuous equity/ETF feed. |
-| 2 | Continuous live ingestion (equities/ETFs/crypto) | MISSING (equities), PARTIAL (crypto) | Only Robinhood crypto quote JSONL (`data/quotes/`) runs; no scheduler for candles; no equity quote source. |
+| 2 | Continuous live ingestion (equities/ETFs/crypto) | PARTIAL | Crypto: Coinbase hourly feed producer + Robinhood quote collector run inside the worker. Equity: Yahoo hourly feed (unofficial, indicative) built; unverified live until the first session. |
 | 3 | Indicators, momentum/trend/mean-reversion/breakout | DONE (doc-claimed) | Phases 2-4; no evidence of edge (data-limited). |
 | 4 | Anomalies + BH-FDR | DONE framework / no findings | Zero candidates on cached data. |
 | 5 | Regime detection | UNTESTED | Not located in this pass; needs search. |
@@ -14,22 +14,22 @@ Basis: file survey, PROJECT_STATE.md, docs/PHASE7_PLAN.md, `pytest` (all pass), 
 | 7 | Backtest, walk-forward, Monte Carlo | DONE (doc-claimed) | Phase 4C/4D; 4D and 5 not independently audited per PROJECT_STATE. |
 | 8 | Sizing + leverage optimisation | DONE (simulation) | Leverage instrument rules UNVERIFIED; no leveraged quotes. |
 | 9 | Portfolio allocation + risk engine | DONE (doc-claimed) | Fail-closed engine, kill switch, DuckDB risk journal with `verify_integrity`. |
-| 10 | Phase 6D outstanding evaluations | PARTIAL | One `research account --resume` job running (PID 7680, ~1h50m). Two other results not located; to confirm. |
-| 11 | Robinhood read-only crypto quotes | PARTIAL | Collector + GET allowlist exist. Spread (~187 bps), quote type, fee/markup, executable-vs-indicative all UNVERIFIED. |
-| 12 | Defeat Beta evaluation | MISSING | Not started. |
-| 13 | Robin Stocks evaluation | MISSING | Not started (read-only/no-credentials constraint applies). |
-| 14 | Local AI layer (Ollama) | MISSING | Ollama running; qwen3.5 2b/4b/9b present. No integration, benchmark, cohorts or provenance logging. |
-| 15 | OpenJarvis evaluation | MISSING | `~/.openjarvis` and `~/OpenJarvis` exist; not yet inspected (will be read-only). |
-| 16 | Trade Tracker with chart markers, filters, CSV/JSON export | PARTIAL/UNTESTED | `PaperLab.tsx` exists; Terminal chart markers, per-trade fields list, exports not verified. |
-| 17 | Hash-chained, append-only trade/decision journal; separate signal/order/fill/accounting records | PARTIAL | Risk journal has an integrity check; Phase 7 ledgers are mutable JSON with atomic checkpoints, no hash chain, no external anchor. |
-| 18 | Independent reconciliation command | MISSING | No rebuild-from-records verifier found. |
+| 10 | Phase 6D outstanding evaluations | PARTIAL | Evaluation + Yahoo diagnostic collected (docs/PHASE6D_RESULTS.md, no supported claim); account study still running (6/15). |
+| 11 | Robinhood read-only crypto quotes | DONE (cost verification) / UNVERIFIED executability | docs/ROBINHOOD_EXECUTION_COSTS.md: ~187 bps spread, estimated_price returns mid; cost model updated (cost version recorded per fill). |
+| 12 | Defeat Beta evaluation | DONE (evaluation) | Yahoo-derived, not independent; daily only; docs/DATA_SOURCE_EVALUATIONS.md. Not integrated. |
+| 13 | Robin Stocks evaluation | DONE (rejected) | Unofficial, credential-based, order functions; not installed. |
+| 14 | Local AI layer (Ollama) | PARTIAL | `src/quant_ai/intel/` with tests, benchmark done; AI cohort worker NOT built (advice-file contract only). |
+| 15 | OpenJarvis evaluation | DONE (not adopted) | docs/OPENJARVIS_EVALUATION.md. |
+| 16 | Trade Tracker with chart markers, filters, export | PARTIAL | Built with API tests and frontend build; no forward trades exist yet so live UI is UNTESTED against real fills. |
+| 17 | Hash-chained journal | DONE (tamper-evident) | journal.py, anchors outside repo, tamper tests + manual tamper check. Not tamper-proof. Not independently audited. |
+| 18 | Independent reconciliation command | DONE | `reconcile` rebuilt 65 portfolios from journal in rehearsal; edited state detected in tests. |
 | 19 | Tamper/restart/stale/partial-fill tests | PARTIAL | Phase 7 tests cover idempotent resume, stale, kill switch (doc-claimed). Tamper tests absent. |
 | 20 | 65 portfolios (12 variants x 5 capitals + 5 validated cash) | DONE (rehearsal) | Rehearsal exported 65 ledgers (doc-claimed). |
 | 21 | Benchmarks (SPY TR, cash, BTC, ETH, equal-weight) | PARTIAL | Implemented in report; matched windows need live verification. |
-| 22 | Autonomous operation (launchd, heartbeat, no dup workers) | PARTIAL | nohup worker + lock only; no launchd, no equity-session activation. Mac currently held awake by caffeinate/Claude. |
-| 23 | Official 7-day crypto experiment | NOT STARTED | Requires clear kill switch file, feed producer (external), authorized UTC-hour-aligned start. Feed producer is the main missing piece. |
-| 24 | Official equity/ETF experiment at 10:30 AM PR | BLOCKED | Phase 7 worker covers only BTC/ETH hourly. Needs an equity feed, session calendar and registered strategies. |
-| 25 | Website redesign (docs only) | MISSING (doc only) | Will add to ROADMAP. |
+| 22 | Autonomous operation | PARTIAL | launchd agents (crypto, equity) loaded; depend on Mac awake (caffeinate -i), lid open/powered, network. |
+| 23 | Official 7-day crypto experiment | SCHEDULED | Start 2026-11-30T07:00Z; first tick 08:00Z. |
+| 24 | Official equity experiment | SCHEDULED | Agent loaded; activates at 14:30Z open if readiness passes, else next session. |
+| 25 | Website redesign (docs only) | DONE (doc only) | ROADMAP.md. |
 
 ## Honest scope assessment
 Sections 3, 5, 7 (tracker), 8 (hash chain + verifier) and 12 (launchd) are each multi-hour tasks. Equities cannot launch at 10:30 AM PR (about 9h away) unless an equity feed and equity-capable worker exist by then, which is unlikely to be safe. The crypto experiment is the realistic first launch.
