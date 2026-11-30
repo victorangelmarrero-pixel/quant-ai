@@ -12,3 +12,6 @@ Event-driven engine (next-bar execution, conservative intrabar rules, cash ledge
 
 ## Phase 4D (planned, after 4C is validated): leverage research and simulation
 See docs/LEVERAGE_RESEARCH.md: instrument leverage rules, liquidation/maintenance/funding model, 1x-10x comparison under identical market paths, joint size-and-leverage optimisation, ruin probability, rejection gate for leverage without out-of-sample risk-adjusted evidence. Live leveraged execution remains disabled until backtesting, paper trading, broker verification (Phase 7: Puerto Rico eligibility, minimum collateral, order sizes, official API) and explicit user approval.
+
+## Future (documented only, NOT implemented): website visual redesign
+Inspired by the Kestrel dashboard reference: premium dark glassmorphism. Translucent dark panels, frosted-glass (backdrop blur) effects, subtle ambient lighting/gradients, elegant typography, minimalist sidebar navigation, restrained borders, integrated financial charts. Preserve the existing TradingView-style trading terminal (Lightweight Charts), the Trade Tracker, and all current functionality; this is a skin and layout refresh only, to be done after the 7-day paper experiments conclude.
