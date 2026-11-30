@@ -66,3 +66,12 @@ scripts/run_dashboard.sh           # http://127.0.0.1:8501 ; stop with Ctrl-C
 - It reads `data/reports/*/results.json`, `data/manifest.json`, research snapshots and the risk journal **read-only**; it never opens `quant.duckdb`, never writes research data, and never changes the kill switch.
 - Optional delayed Yahoo quotes (free) refresh every 60 s in Paper mode and can be toggled off. Free data is never labelled real-time.
 - Paper v1 limits: long-only, 1x, manual orders, assumed 8 bps/side costs, fail-closed on stale data / kill switch / insufficient cash. Quant AI does not auto-trade (no validated edge). Phase 7 wires validated engine decisions and broker verification.
+
+## Trading terminal (Phase 6C)
+Professional React/TypeScript terminal (Vite, Tailwind, TradingView Lightweight Charts, Plotly) on a local FastAPI service.
+```bash
+pip install -e ".[terminal]" && scripts/run_terminal.sh     # http://127.0.0.1:8765
+```
+Terminal (candlesticks, watchlist, order ticket, positions/orders/activity), Strategy Lab, Portfolio, Risk, System. Paper mode uses the
+isolated simulated account; Live is locked; research data is read-only. Details, licences and limits: `docs/TERMINAL.md`; screenshots: `docs/screenshots/`.
+The Streamlit dashboard remains as an internal diagnostic tool (`scripts/run_dashboard.sh`).

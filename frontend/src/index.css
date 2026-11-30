@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: dark; }
+html, body, #root { height: 100%; }
+body { @apply bg-bg text-ink font-sans text-sm antialiased; font-feature-settings: "tnum" 1, "cv11" 1; overflow: hidden; }
+* { scrollbar-width: thin; scrollbar-color: #2a3140 transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #2a3140; border-radius: 4px; }
+
+@layer components {
+  .num { @apply font-mono; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .up { @apply text-up; }
+  .down { @apply text-down; }
+  .flat { @apply text-mute; }
+  .th { @apply text-xs text-mute font-medium uppercase tracking-wider; }
+  .btn { @apply inline-flex items-center gap-1.5 px-2.5 h-7 border border-line2 bg-raise text-ink hover:bg-line text-xs font-medium rounded transition-colors; }
+  .btn:disabled { @apply opacity-40 cursor-not-allowed hover:bg-raise; }
+  .btn-primary { @apply bg-info/90 border-info text-white hover:bg-info; }
+  .btn-ghost { @apply border-transparent bg-transparent hover:bg-raise text-mute hover:text-ink; }
+  .input { @apply h-7 px-2 bg-bg border border-line2 rounded text-sm text-ink placeholder:text-dim focus:outline-none focus:border-info; }
+  .tbl { @apply w-full text-sm; }
+  .tbl th { @apply th text-left font-medium px-2 py-1.5 border-b border-line sticky top-0 bg-panel z-10; }
+  .tbl td { @apply px-2 py-1.5 border-b border-line/60; }
+  .tbl tbody tr:hover { @apply bg-raise/60; }
+  .seg { @apply inline-flex border border-line2 rounded overflow-hidden; }
+  .seg > button { @apply px-2.5 h-7 text-xs font-medium text-mute hover:text-ink hover:bg-raise; }
+  .seg > button[data-on="true"] { @apply bg-line text-ink; }
+  .kbd { @apply px-1 text-[10px] border border-line2 rounded text-mute font-mono; }
+}

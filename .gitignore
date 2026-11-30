@@ -14,3 +14,7 @@ __pycache__/
 .DS_Store
 # Third-party reference material is not part of this repo (see docs/REFERENCES.md)
 references/
+
+# Frontend build artefacts
+frontend/node_modules/
+frontend/dist/
