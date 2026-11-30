@@ -29,7 +29,7 @@ QUANT_AI_DATA_DIR=/tmp/qa-demo scripts/run_terminal.sh
   the research run's own SPY benchmark is price-only and is labelled "price only".
 
 ## Layout
-`src/quant_ai/api/` (FastAPI, reason translations) · `frontend/src/` (`pages/Terminal|StrategyLab|Portfolio|Risk|System`, `components/`, `state.tsx`).
+`src/quant_ai/api/` (FastAPI, reason translations) · `frontend/src/` (`pages/Terminal|StrategyLab|Portfolio|Risk|System|PaperLab`, `components/`, `state.tsx`).
 Design tokens live in `frontend/tailwind.config.js` and `src/index.css` (flat panels, 1px borders, 12.5px base type, tabular numerals, one accent colour).
 Panels: bottom panel and right column are draggable (sizes persist in localStorage) and collapsible.
 
@@ -48,3 +48,10 @@ Inspiration from TradingView, Robinhood Legend and Interactive Brokers is limite
 - Free Yahoo quotes are unofficial and ~15 minutes delayed; Coinbase intraday history comes from the live acquisition store (read-only parquet).
 - Equity intraday times are shown in US/Eastern, crypto in UTC. No news, earnings or order-book data.
 - No frontend unit-test runner is configured; verification is `npm run build` (strict TypeScript), the Python API tests, and headless-Chrome screenshots in `docs/screenshots/`.
+
+
+## Paper Lab
+
+Paper Lab reads Phase 7 portfolios, equity curves, fill reasons and quote sources, benchmarks, quote comparisons and heartbeat through GET endpoints under `/api/phase7/`. It reads the official paper directory by default. Set `QUANT_AI_PHASE7_ROOT` to an isolated rehearsal directory to view **SIMULATED REHEARSAL** results. Use `phase7 report --save` with the existing report arguments to publish benchmarks for the current checkpoint. If the checkpoint advances, the comparison stays unavailable until a matching report is saved.
+
+The separate collector uses the read-only Keychain credential with a GET-only market-data allowlist. The Terminal reads its local cache. For supervisor verification, run `python -m quant_ai.phase7 quotes --once` from the repo with the project environment active. Successful stdout contains only symbols and bid/ask prices. See [Phase 7 plan](PHASE7_PLAN.md) for credential setup and live verification limits.

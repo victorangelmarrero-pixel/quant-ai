@@ -6,6 +6,7 @@ import Terminal from "./pages/Terminal";
 import { AppProvider, useApp } from "./state";
 
 const StrategyLab = lazy(() => import("./pages/StrategyLab"));
+const PaperLab = lazy(() => import("./pages/PaperLab"));
 const Portfolio = lazy(() => import("./pages/Portfolio"));
 const Risk = lazy(() => import("./pages/Risk"));
 const System = lazy(() => import("./pages/System"));
@@ -14,6 +15,7 @@ const PAGES = [
   ["terminal", "Terminal"],
   ["lab", "Strategy Lab"],
   ["portfolio", "Portfolio"],
+  ["paper-lab", "Paper Lab"],
   ["risk", "Risk"],
   ["system", "System"],
 ] as const;
@@ -114,6 +116,7 @@ function Shell() {
           {page === "terminal" && <Terminal />}
           {page === "lab" && <StrategyLab />}
           {page === "portfolio" && <Portfolio />}
+          {page === "paper-lab" && <PaperLab />}
           {page === "risk" && <Risk />}
           {page === "system" && <System />}
         </Suspense>

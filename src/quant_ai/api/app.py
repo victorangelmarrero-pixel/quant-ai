@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from quant_ai.api.phase7 import router as phase7_router
 from quant_ai.api.text import explain, explain_all
 from quant_ai.dashboard import calc, paper, sources
 from quant_ai.dashboard.quotes import fetch_quotes
@@ -23,6 +24,7 @@ TF_SECONDS = {"1d": 86400, "1h": 3600, "5m": 300, "1m": 60}
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}
 
 app = FastAPI(title="Quant AI local API", docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(phase7_router)
 
 
 @app.middleware("http")

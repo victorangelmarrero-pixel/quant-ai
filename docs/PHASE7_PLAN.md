@@ -1,6 +1,6 @@
 # Phase 7 paper experiment preparation
 
-The official seven-day experiment requires a separately authorized start. The local worker is an offline simulator with no broker, deposits, leverage, LLM or paid API.
+The official seven-day experiment requires a separately authorized start. The paper worker runs offline from local candles and quote files. It simulates spot fills with virtual capital.
 
 - Freeze the strategy variants, snapshot identity, observed-bar cadence, costs, date boundaries and configuration digest before starting. Give every variant independent $100, $250, $500, $1,000 and $5,000 portfolios on one shared completed market-data clock. Mark unvalidated sleeves EXPERIMENTAL. The validated sleeve holds cash when it has no qualifying evidence.
 - Run one deterministic Python scheduler. Evaluate strategy features from the prefix visible at each decision, use a later bar for simulated execution and preserve per-portfolio sizing, cash and liquidity constraints. Reject stale or incomplete inputs, kill-switch states other than clear and any risk denial or exception.
@@ -11,7 +11,7 @@ Never run the official experiment as part of Phase 6D. Deleting a checkpoint is 
 
 ## Implemented rehearsal surface
 
-- The shared cadence is hourly UTC on local BTC/USD and ETH/USD. The worker covers two parameter candidates for each of momentum, trend following and mean reversion with fixed and trailing-ATR exits. Twelve variants × five capitals plus five validated cash books give 65 portfolios. Longer-term and daily strategies require a separate registered paper experiment. Each experimental book requests 15% of its starting capital per position and runs the existing aggressive risk engine, using the explicit 500 bps hypothetical edge input for these sleeves. Existing loss, liquidity, spread, participation, order-minimum and cost gates still apply. Pricing uses modeled 60 bps fees, 15 bps half-spread, 15 bps slippage and $0.05 fixed friction per side.
+- The shared cadence is hourly UTC on local BTC/USD and ETH/USD. The worker covers two parameter candidates for each of momentum, trend following and mean reversion with fixed and trailing-ATR exits. Twelve variants × five capitals plus five validated cash books give 65 portfolios. Longer-term and daily strategies require a separate registered paper experiment. Each experimental book requests 15% of its starting capital per position and runs the existing aggressive risk engine, using the explicit 500 bps hypothetical edge input for these sleeves. Existing loss, liquidity, spread, participation, order-minimum and cost gates still apply. Pricing uses modeled 60 bps fees, 15 bps slippage and $0.05 fixed friction per side. The assumed-cost fallback adds a 15 bps half-spread.
 - The feed producer is external to the worker. Place `BTC-USD.parquet` and `ETH-USD.parquet` in a local feed directory with the repository's UTC OHLCV schema. Supply a fixed warm-up prefix covering at least 30 hourly bars and the longest registered strategy lookback before the start, whichever is larger. Append or atomically replace each file while preserving every previously accepted bar. The worker requires each completed hourly bucket on both instruments and verifies the accepted prefix digest on every tick. Engine fills are queued from causal signals and recorded from the next simulated open or bracket event once that bar is visible. These are simulated fills.
 - Official scheduling requires an explicit future, UTC-hour-aligned start, `--authorize-paper`, local `data/paper/phase7/kill_switch.json` with state `clear`, and an independently clear repository risk kill switch. Any unavailable input pauses all portfolios. An unprocessed hourly slot outside its ten-minute arrival window blocks the run and cannot be replayed later as a fresh observation. Same-slot restart is idempotent, and the worker lock prevents concurrent writers.
 - `state.json` is authoritative for all portfolios. The worker exports separate `portfolios/<id>.json` ledgers and `health.json`. Every book records fills, reasons, current positions, closed trades and completed equity. The report computes cash-flow-free net return, drawdown, trade count, modeled execution costs and comparison excess returns. SPY uses completed close marks and dividend reinvestment. BTC, ETH and equal-weight use price-only marks over the exact simulated window.
@@ -23,9 +23,26 @@ bash scripts/run_phase7.sh --dry-run --root /tmp/phase7-rehearsal/book \
   --feed /tmp/phase7-rehearsal/feed --start 2026-11-25T20:00:00Z \
   --as-of 2026-11-25T21:00:00Z --as-of 2026-11-25T22:00:00Z
 .venv/bin/python -m quant_ai.phase7 report --root /tmp/phase7-rehearsal/book \
-  --feed /tmp/phase7-rehearsal/feed --spy-snapshot data/snapshots/yahoo-20261129T223957Z
+  --feed /tmp/phase7-rehearsal/feed --spy-snapshot data/snapshots/yahoo-20261129T223957Z --save
 ```
 
 The scratch book requires its own `kill_switch.json` with state `clear`. With an authorized future start and prepared feed, `scripts/run_phase7.sh --detach` passes the run arguments to the nohup worker and appends to `data/logs/phase7-paper.log`. The Phase 7 checkpoint ships without an official schedule or switch file.
 
 A real-data rehearsal covered both simulated ticks, exported 65 separate portfolios, and returned a matched SPY total-return comparison. Controlled synthetic tests also exercised next-open entry, bracket exit, ledger reconciliation, idempotent resume, revised data, stale data, kill switch and a risk-engine exception. No official files or schedules were created. The current validated books implement the no-qualifying-evidence state. Any future validated strategy needs a versioned evidence import that matches its parameters, instruments, timeframe, cost assumptions and availability cutoff.
+
+
+## Read-only quote collection
+
+Robinhood uses the macOS Keychain service `QuantAI-Robinhood` and the `api_key` and `private_key` accounts. The client invokes `security` with an argument list and uses `cryptography` for Ed25519 (install the `phase7` extra if needed). Tests can inject a credential loader backed by a test environment. The CLI reads credentials from Keychain only. Credentials and signatures stay in memory.
+
+The client permits GET to three exact paths at `trading.robinhood.com`: `/api/v1/crypto/marketdata/best_bid_ask/`, `/api/v1/crypto/marketdata/estimated_price/` and `/api/v1/crypto/trading/trading_pairs/`. It limits requests to 30 per minute, uses a five-second socket timeout, retries eligible failures once and stops on 429, 401 or 403. **UNVERIFIED live:** key encoding, request-target signing including query serialization, route availability, parameter and response schemas, and exchange permissions. Quote age uses local response receipt time. Provider-side quote timestamps and freshness are **UNVERIFIED**.
+
+Supervisor verification from the repo with the project environment active:
+
+```bash
+python -m quant_ai.phase7 quotes --once
+```
+
+Successful stdout contains only symbols and bid/ask prices. The collector writes UTC-dated JSONL under `data/quotes/` and compares each mid with the newest completed local Coinbase candle or Phase 6D snapshot close. Omit `--once` to poll roughly every 25 seconds. The candle comparison is a price reference with its own age.
+
+The worker freezes the newest quote received at or before each simulated execution timestamp, up to 60 seconds old. It buys at the ask and sells at the bid, then applies modeled slippage and fees. Bracket exits detected from completed OHLC use the close timestamp as the execution proxy because the intrabar trigger time is unknown. Missing or stale quotes use the assumed price model and carry the `ASSUMED` fill label when the completed candle feed passes its freshness and integrity gates. Stale or incomplete candles block the tick. Each committed fill identifies its quote source and records the receipt timestamp when one was used.

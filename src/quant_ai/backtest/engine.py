@@ -3,7 +3,7 @@
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import floor, isfinite, prod
 from numbers import Integral
 
@@ -17,6 +17,7 @@ from quant_ai.backtest.carry import borrow_charge, funding_charge, planned_carry
 from quant_ai.backtest.costs import (
     DEFAULT_COST_TO_REWARD,
     MIN_ORDER_TOLERANCE_USD,
+    AssetCosts,
     CostModel,
     fill_economics_ok,
     stop_budget_notional,
@@ -108,6 +109,13 @@ def _visible(bars, asset, timeframe, as_of):
 
 
 @dataclass(frozen=True)
+class ExecutionQuote:
+    bid: float
+    ask: float
+    received_at: datetime
+
+
+@dataclass(frozen=True)
 class Fill:
     symbol: str
     at: datetime
@@ -120,8 +128,21 @@ class Fill:
     phase: str
 
     @property
+    def quote_received_at(self) -> datetime | None:
+        return None
+
+    @property
     def costs(self) -> float:
         return self.shares * abs(self.price - self.raw_price) + self.fee
+
+
+@dataclass(frozen=True)
+class ObservedFill(Fill):
+    received_at: datetime
+
+    @property
+    def quote_received_at(self) -> datetime:
+        return self.received_at
 
 
 @dataclass(frozen=True)
@@ -349,6 +370,7 @@ def run_backtest(
     _feature_cache: dict | None = None,
     _position_overrides: dict[str, float] | None = None,
     _simulation: SimulationTerms | None = None,
+    execution_quotes: dict[tuple[str, datetime, str], ExecutionQuote] | None = None,
 ) -> BacktestResult:
     """Use prior completed dollar volume for entry caps. Risk exits take priority over caps.
 
@@ -382,6 +404,8 @@ def run_backtest(
         risk_engine = risk_engine.fork_experiment()
     capital = capital or CapitalConfig()
     terms = _simulation
+    if execution_quotes and terms:
+        raise ValueError("Observed execution quotes require spot simulation")
     costs = costs or CostModel()
     if exit_policy is not None and not brackets_enabled:
         raise ValueError("adaptive exits require brackets")
@@ -583,13 +607,50 @@ def run_backtest(
         result.rejections[reason] += 1
         result.audit.append(Audit(at, symbol, "reject", reason))
 
-    def quote(symbol, at, side, shares, raw, reason, *, liquidation_fee=0):
+    def execution_basis(symbol, at, phase, fallback):
         cost = asset_costs[symbol]
-        price = cost.price(raw, 1 if side == "buy" else -1)
-        phase = "close" if reason in {"stop", "target", "liquidation", "time_exit_session_forced"} else "open"
-        return Fill(
-            symbol, at, side, shares, raw, price, cost.fee(shares * price) + liquidation_fee, reason, phase
+        observed = (execution_quotes or {}).get((symbol, at, phase))
+        if observed is None:
+            return fallback, cost, None
+        if not (
+            markets[symbol].asset_class is AssetClass.CRYPTO
+            and isfinite(observed.bid)
+            and isfinite(observed.ask)
+            and 0 < observed.bid <= observed.ask
+            and timedelta() <= at - observed.received_at <= timedelta(seconds=60)
+        ):
+            raise ValueError("Invalid observed execution quote")
+        mid = observed.bid + (observed.ask - observed.bid) / 2
+        half_spread_bps = (observed.ask - mid) / mid * 10_000
+        # The buy-side crossing includes slippage on the full ask. Use that
+        # conservative rate for sizing and the pre-trade round-trip checks.
+        effective = cost.model_copy(
+            update={"half_spread_bps": half_spread_bps * (1 + cost.slippage_bps / 10_000)}
         )
+        return mid, effective, observed
+
+    def quote(symbol, at, side, shares, raw, reason, *, liquidation_fee=0):
+        phase = "close" if reason in {"stop", "target", "liquidation", "time_exit_session_forced"} else "open"
+        raw, cost, observed = execution_basis(symbol, at, phase, raw)
+        direction = 1 if side == "buy" else -1
+        if observed is None:
+            price = cost.price(raw, direction)
+        else:
+            price = (observed.ask if side == "buy" else observed.bid) * (
+                1 + direction * cost.slippage_bps / 10_000
+            )
+        fields = (
+            symbol,
+            at,
+            side,
+            shares,
+            raw,
+            price,
+            cost.fee(shares * price) + liquidation_fee,
+            reason,
+            phase,
+        )
+        return ObservedFill(*fields, observed.received_at) if observed else Fill(*fields)
 
     def book(executed):
         nonlocal total_costs
@@ -612,7 +673,7 @@ def run_backtest(
         )
         book(executed)
         trading_costs = entry.costs + executed.costs
-        gross_price = entry.shares * (raw - entry.raw_price) * direction
+        gross_price = entry.shares * (executed.raw_price - entry.raw_price) * direction
         realized_price_pnl += gross_price
         gross = gross_price + pos.dividends
         net = gross - trading_costs - pos.funding - pos.borrow
@@ -753,7 +814,17 @@ def run_backtest(
             raise ArithmeticError("simulated reservation could not be cancelled")
         result.audit.append(Audit(at, symbol, "risk_reservation", "cancelled"))
 
-    def decide_entry(symbol, at, raw_price, bracket, shares, share_unit, cost, execution_block=None):
+    def decide_entry(
+        symbol,
+        at,
+        raw_price,
+        bracket,
+        shares,
+        share_unit,
+        cost: AssetCosts,
+        execution_block=None,
+        observed_spread=None,
+    ):
         market = markets[symbol]
         i = bracket.signal_index
         signal_time = market.bars.ts.iloc[i]
@@ -765,6 +836,9 @@ def run_backtest(
                 ok=True, quality=0.85 if gaps else 1, warnings=("missing_bars",) if gaps else ()
             )
         spread = risk_spreads[symbol].iloc[i]
+        spread_proxy = spread.proxy if isfinite(spread.proxy) else None
+        if observed_spread is not None:
+            spread_proxy = max(spread_proxy or 0, observed_spread)
         style = style_for(strategy.name, market.timeframe)
         candidate = strategy.name, symbol, market.timeframe
         evidence = (risk_edge_evidence or {}).get(candidate)
@@ -797,7 +871,7 @@ def run_backtest(
             stop=bracket.stop,
             target=bracket.target,
             data_as_of=signal_time,
-            spread_proxy_bps=spread.proxy if isfinite(spread.proxy) else None,
+            spread_proxy_bps=spread_proxy,
             spread_baseline_bps=spread.baseline if isfinite(spread.baseline) else None,
             spread_mad_bps=spread.mad if isfinite(spread.mad) else None,
             dollar_volume=bracket.prior_dollar_volume,
@@ -1149,6 +1223,8 @@ def run_backtest(
             if bracket is None:
                 continue
             day = at.tz_convert(NY).date()
+            raw, cost, observed = execution_basis(symbol, at, "open", bar.open)
+            observed_spread = (observed.ask - observed.bid) / raw * 10_000 if observed else None
             block = None
             if not contiguous[symbol][i]:
                 block = "missing_next_bar"
@@ -1156,18 +1232,27 @@ def run_backtest(
                 bracket.stop, bracket.target
             ):
                 block = "gap_invalidated"
+            elif (
+                observed
+                and brackets_enabled
+                and not (
+                    min(bracket.stop, bracket.target)
+                    < cost.price(raw, bracket.direction)
+                    < max(bracket.stop, bracket.target)
+                )
+            ):
+                block = "quote_outside_entry_bracket"
             elif result.halted:
                 block = "drawdown_halt"
             elif len(positions) >= capital.max_open_positions:
                 block = "max_open_positions"
             elif day_trades[day] >= capital.max_trades_per_day:
                 block = "max_trades_per_day"
-            cost = asset_costs[symbol]
             if block:
                 reasons = (block,)
                 if risk_engine is not None:
                     try:
-                        decision = decide_entry(symbol, at, bar.open, bracket, 0, 1, cost, block)
+                        decision = decide_entry(symbol, at, raw, bracket, 0, 1, cost, block, observed_spread)
                     except Exception:
                         decision = risk_engine.decide({}, {}, at=at)
                     result.halted |= "kill_switch_engaged" in decision.reasons
@@ -1202,7 +1287,7 @@ def run_backtest(
                     else 0
                 )
                 shares, reason = _size(
-                    bar.open,
+                    raw,
                     bracket,
                     cash - encumbered,
                     cash + market_value + owed,
@@ -1220,12 +1305,13 @@ def run_backtest(
                         decision = decide_entry(
                             symbol,
                             at,
-                            bar.open,
+                            raw,
                             bracket,
                             shares,
                             share_unit,
                             cost,
                             None if shares else reason,
+                            observed_spread,
                         )
                     except Exception:
                         decision = risk_engine.decide({}, {}, at=at)
@@ -1247,7 +1333,7 @@ def run_backtest(
                             symbol, at, "drawdown_halt" if result.halted else "risk_leverage_requires_replay"
                         )
                         continue
-                    shares = min(shares, decision.collateral_usd * decision.leverage / bar.open)
+                    shares = min(shares, decision.collateral_usd * decision.leverage / raw)
                     if not capital.fractional_assumed:
                         shares = floor(shares / share_unit + 1e-12) * share_unit
                     if decision.status == "reduced":
@@ -1255,13 +1341,13 @@ def run_backtest(
                     # Recheck 4C fill constraints at the final size, particularly fixed commissions.
                     if shares:
                         shares, fill_reason = _size(
-                            bar.open,
+                            raw,
                             bracket,
                             cash - encumbered,
                             cash + market_value + owed,
                             capital,
                             cost,
-                            shares * bar.open / (terms.notional_multiplier if terms else 1),
+                            shares * raw / (terms.notional_multiplier if terms else 1),
                             None,
                             max_cost_to_reward,
                             share_unit,
@@ -1279,18 +1365,17 @@ def run_backtest(
                 pos = Position(
                     quote(symbol, at, side, shares, bar.open, reason),
                     bracket,
-                    _stop_loss(bar.open, bracket.stop, shares, cost, bracket.direction)
-                    + shares * bar.open * carry,
+                    _stop_loss(raw, bracket.stop, shares, cost, bracket.direction) + shares * raw * carry,
                     financed_at=at,
                     initial_bracket=bracket if exit_policy is not None else None,
                 )
                 if terms:
-                    pos.collateral = shares * bar.open / terms.notional_multiplier
+                    pos.collateral = shares * raw / terms.notional_multiplier
                     if terms.margined:
-                        pos.debt = shares * bar.open - pos.collateral
+                        pos.debt = shares * raw - pos.collateral
                         boundary = carrying_liquidation(pos, cost, terms, planned_carry=carry)
                         if not stop_within_liquidation_buffer(
-                            bar.open,
+                            raw,
                             bracket.stop,
                             boundary,
                             bracket.direction,

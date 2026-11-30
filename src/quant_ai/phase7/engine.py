@@ -14,12 +14,13 @@ import pandas as pd
 from quant_ai.backtest import HISTORICAL
 from quant_ai.backtest.adaptive_exits import TrailingATR
 from quant_ai.backtest.costs import AssetCosts, CostModel
-from quant_ai.backtest.engine import RAW, MarketSeries, run_backtest
+from quant_ai.backtest.engine import RAW, ExecutionQuote, MarketSeries, run_backtest
 from quant_ai.backtest.validation import parameter_grid
 from quant_ai.config import CapitalConfig, PortfolioConfig
 from quant_ai.data.models import BAR_COLUMNS, AssetClass, Timeframe
 from quant_ai.data.validation import row_integrity_mask
 from quant_ai.modes import TradingMode
+from quant_ai.phase7.quotes import event_quotes
 from quant_ai.risk import RiskEngine
 from quant_ai.strategies import default_strategies
 
@@ -134,6 +135,8 @@ def _paper_book(result, markets, book):
             "kind": "open" if fill.side == "buy" else "close",
             "reason": fill.reason,
             "phase": fill.phase,
+            "quote_source": "ROBINHOOD" if fill.quote_received_at else "ASSUMED",
+            "quote_received_at": fill.quote_received_at.isoformat() if fill.quote_received_at else None,
         }
         fills.append(row)
         if fill.side == "buy":
@@ -155,6 +158,8 @@ def _paper_book(result, markets, book):
                 "strategy": trade.strategy,
                 "open_rationale": entry.reason,
                 "close_reason": trade.exit_reason,
+                "entry_quote_source": "ROBINHOOD" if entry.quote_received_at else "ASSUMED",
+                "exit_quote_source": "ROBINHOOD" if exit_fill.quote_received_at else "ASSUMED",
                 "leverage": 1,
                 "expected_entry_cost_usd": entry.costs,
                 "actual_exit_cost_usd": exit_fill.costs,
@@ -197,8 +202,10 @@ def _paper_book(result, markets, book):
     return book
 
 
-def _portfolio(market_data, variant, capital, start, at):
+def _portfolio(market_data, variant, capital, start, at, execution_quotes, simulated):
     label = "VALIDATED GATE / SIMULATED" if variant.strategy is None else "EXPERIMENTAL / SIMULATED"
+    if simulated:
+        label += " REHEARSAL"
     book = _empty_book(f"{variant.name}-{capital}", capital, start, label)
     book["strategy"] = variant.name
     if variant.strategy is None:
@@ -225,6 +232,7 @@ def _portfolio(market_data, variant, capital, start, at):
         },
         exit_policy=TrailingATR() if variant.trailing else None,
         label=HISTORICAL,
+        execution_quotes=execution_quotes,
     )
     if result.rejections.get("risk_journal_unavailable") or not result.ledger:
         raise ValueError("risk journal or completed portfolio ledger unavailable")
@@ -233,7 +241,7 @@ def _portfolio(market_data, variant, capital, start, at):
 
 def _configuration(start, policies, simulations):
     ids = {
-        "version": 1,
+        "version": 2,
         "start": start.isoformat(),
         "symbols": SYMBOLS,
         "capitals": CAPITALS,
@@ -267,7 +275,7 @@ def _check_markets(markets, start, at, warmup):
             raise ValueError(f"invalid OHLCV for {market.symbol}")
 
 
-def tick(root, markets, start, observed, switch, *, simulated=False):
+def tick(root, markets, start, observed, switch, *, simulated=False, quote_dir=None):
     """Advance exactly one completed tick and commit all portfolios together."""
     start, observed = utc(start), utc(observed)
     at = observed.floor("h")
@@ -291,7 +299,23 @@ def tick(root, markets, start, observed, switch, *, simulated=False):
         if prior and at == last:
             state = prior
         else:
-            books = [_portfolio(markets, v, capital, start, at) for v in policies for capital in CAPITALS]
+            latest = event_quotes(quote_dir, SYMBOLS, (last, at))
+            quote_inputs = (prior["quote_inputs"] if prior else []) + [
+                {"at": when.isoformat(), "phase": phase, "quotes": latest[when.isoformat()]}
+                for when, phase in ((last, "open"), (at, "close"))
+            ]
+            execution_quotes = {
+                (symbol, utc(event["at"]), event["phase"]): ExecutionQuote(
+                    row["bid"], row["ask"], utc(row["received_at"])
+                )
+                for event in quote_inputs
+                for symbol, row in event["quotes"].items()
+            }
+            books = [
+                _portfolio(markets, v, capital, start, at, execution_quotes, simulated)
+                for v in policies
+                for capital in CAPITALS
+            ]
             if prior:
                 by_id = {book["account_id"]: book for book in prior["portfolios"]}
                 for book in books:
@@ -300,13 +324,14 @@ def tick(root, markets, start, observed, switch, *, simulated=False):
                         if book[field][: len(previous[field])] != previous[field]:
                             raise ValueError(f"paper replay rewrote committed {field}")
             state = {
-                "version": 1,
+                "version": 2,
                 "configuration": key,
                 "start": start.isoformat(),
                 "as_of": at.isoformat(),
                 "simulated_clock": simulated,
                 "input_sha256": _prefix_id(markets, at),
                 "portfolios": books,
+                "quote_inputs": quote_inputs,
             }
             if switch() != "clear":
                 raise ValueError("paper kill switch changed before commit")

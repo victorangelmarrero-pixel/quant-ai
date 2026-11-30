@@ -11,6 +11,7 @@ from quant_ai.backtest.engine import RAW, MarketSeries
 from quant_ai.dashboard import paper
 from quant_ai.data.models import AssetClass, Timeframe
 from quant_ai.phase7 import engine
+from quant_ai.phase7.quotes import BidAsk, collect
 
 START = pd.Timestamp("2025-06-01T00:00:00Z")
 
@@ -73,7 +74,8 @@ def test_stale_switch_revision_and_risk_fault_leave_committed_state_unchanged(tm
     assert json.loads((tmp_path / "health.json").read_bytes())["status"] == "blocked"
 
 
-def test_experimental_next_open_fill_and_trade_reconcile_to_paper_ledger(tmp_path, monkeypatch):
+@pytest.mark.parametrize("age_seconds", [60, 61])
+def test_experimental_next_open_fill_and_trade_reconcile_to_paper_ledger(tmp_path, monkeypatch, age_seconds):
     class Once:
         name = "controlled_fixture"
         warmup_bars = 1
@@ -118,8 +120,25 @@ def test_experimental_next_open_fill_and_trade_reconcile_to_paper_ledger(tmp_pat
             for market in markets(at)
         ]
 
-    opening = engine.tick(tmp_path, prices(first), START, first, clear, simulated=True)
-    closed = engine.tick(tmp_path, prices(second), START, second, clear, simulated=True)
+    cache = tmp_path / "quotes"
+
+    class Fake:
+        close = 100.0
+
+        def best_bid_ask(self, _):
+            return {"BTC/USD": BidAsk(self.close - 0.01, self.close + 0.01)}
+
+    fake = Fake()
+    age = pd.Timedelta(seconds=age_seconds)
+    collect(fake, engine.SYMBOLS[:1], cache, lambda *_: None, clock=lambda: START - age)
+
+    opening = engine.tick(tmp_path, prices(first), START, first, clear, simulated=True, quote_dir=cache)
+    # Even a newer backfilled observation cannot alter an already committed choice.
+    fake.close = 101.0
+    collect(fake, engine.SYMBOLS[:1], cache, lambda *_: None, clock=lambda: START)
+    fake.close = 119.0
+    collect(fake, engine.SYMBOLS[:1], cache, lambda *_: None, clock=lambda: second - age)
+    closed = engine.tick(tmp_path, prices(second), START, second, clear, simulated=True, quote_dir=cache)
     initial = next(book for book in opening["portfolios"] if book["account_id"] == "fixture-100")
     final = next(book for book in closed["portfolios"] if book["account_id"] == "fixture-100")
     assert initial["fills"][0]["ts"] == START.isoformat()
@@ -131,3 +150,15 @@ def test_experimental_next_open_fill_and_trade_reconcile_to_paper_ledger(tmp_pat
     assert trade["closed_at"] == second.isoformat()
     assert final["cash"] == pytest.approx(100 + trade["net_pnl_usd"])
     assert final["equity_history"][-1]["equity"] == pytest.approx(final["cash"])
+    entry, exit_fill = final["fills"]
+    assert entry == initial["fills"][0]
+    if age_seconds == 60:
+        assert trade["entry_quote_source"] == trade["exit_quote_source"] == "ROBINHOOD"
+        assert entry["fill_price"] == pytest.approx(100.01 * 1.0015)
+        assert exit_fill["fill_price"] == pytest.approx(118.99 * 0.9985)
+        assert entry["quote_received_at"] == (START - age).isoformat()
+    else:
+        assert trade["entry_quote_source"] == trade["exit_quote_source"] == "ASSUMED"
+        assert entry["fill_price"] == pytest.approx(100 * 1.003)
+        assert exit_fill["fill_price"] == pytest.approx(120 * 0.997)
+        assert entry["quote_received_at"] is None

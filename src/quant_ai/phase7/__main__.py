@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import json
 import time
 from datetime import UTC, datetime
@@ -13,6 +14,8 @@ from quant_ai.dashboard.sources import kill_switch_status
 from quant_ai.data.models import BAR_COLUMNS, Timeframe
 from quant_ai.data.store import MarketStore
 from quant_ai.phase7 import engine
+from quant_ai.phase7.quotes import QUOTE_DIR, CollectorRate, coinbase_close, collect
+from quant_ai.phase7.robinhood import Robinhood
 from quant_ai.research.coinbase_account import _spy_path
 from quant_ai.research.snapshot import verify_snapshot
 
@@ -27,7 +30,8 @@ def _switch(root, simulated):
 
 
 def _report(root, feed, spy_snapshot):
-    state = json.loads((root / "state.json").read_bytes())
+    checkpoint = (root / "state.json").read_bytes()
+    state = json.loads(checkpoint)
     start, end = engine.utc(state["start"]), engine.utc(state["as_of"])
     markets = engine.load_markets(feed, end)
     if engine._prefix_id(markets, end) != state["input_sha256"]:
@@ -75,6 +79,8 @@ def _report(root, feed, spy_snapshot):
     return {
         "start": state["start"],
         "end": state["as_of"],
+        "checkpoint_sha256": hashlib.sha256(checkpoint).hexdigest(),
+        "label": "SIMULATED REHEARSAL" if state["simulated_clock"] else "PAPER EXPERIMENT",
         "cash_flows": "initial virtual balance only",
         "simulated_clock": state["simulated_clock"],
         "portfolios": portfolios,
@@ -87,7 +93,13 @@ def _step(args, at, *, simulated):
     try:
         markets = engine.load_markets(args.feed, at)
         return engine.tick(
-            args.root, markets, args.start, at, lambda: _switch(args.root, simulated), simulated=simulated
+            args.root,
+            markets,
+            args.start,
+            at,
+            lambda: _switch(args.root, simulated),
+            simulated=simulated,
+            quote_dir=None if simulated else QUOTE_DIR,
         )
     except Exception as exc:
         engine.write_json(
@@ -161,6 +173,8 @@ def _run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    quotes = commands.add_parser("quotes")
+    quotes.add_argument("--once", action="store_true")
     for name in ("run", "report"):
         command = commands.add_parser(name)
         command.add_argument("--root", type=Path, default=OFFICIAL)
@@ -172,10 +186,28 @@ def main():
             command.add_argument("--authorize-paper", action="store_true")
         else:
             command.add_argument("--spy-snapshot", type=Path, required=True)
+            command.add_argument("--save", action="store_true")
     args = parser.parse_args()
     try:
-        if args.command == "report":
-            print(engine._json(_report(args.root, args.feed, args.spy_snapshot)))
+        if args.command == "quotes":
+            client = Robinhood(rate=CollectorRate(QUOTE_DIR))
+            while True:
+                rows = collect(
+                    client,
+                    engine.SYMBOLS,
+                    QUOTE_DIR,
+                    lambda symbol, at: coinbase_close(Path("data"), symbol, at),
+                )
+                for row in rows:
+                    print(f"{row['symbol']} {row['bid']} {row['ask']}", flush=True)
+                if args.once:
+                    break
+                time.sleep(25)
+        elif args.command == "report":
+            report = _report(args.root, args.feed, args.spy_snapshot)
+            if args.save:
+                engine.write_json(args.root / "report.json", report)
+            print(engine._json(report))
         else:
             if args.dry_run and (
                 args.root.resolve() == OFFICIAL.resolve()
@@ -188,6 +220,8 @@ def main():
             with (args.root / "worker.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 _run(args)
+    except KeyboardInterrupt:
+        parser.exit(130)
     except (OSError, ValueError, ArithmeticError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
 

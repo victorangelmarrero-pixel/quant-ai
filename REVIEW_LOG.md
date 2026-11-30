@@ -295,3 +295,7 @@ Resume in Codex: codex resume 01a22862-7e0c-7321-8706-6dea72d7373a
 - The archived ordinary longer-term momentum result in `data/reports/yahoo-evaluation/results.json` stopped after seven randomized replays. `src/quant_ai/backtest/validation.py` counted executions under the legacy `matched_trials` key. The reference scenario had one null exceedance, which implies a minimum Bonferroni-adjusted p of 0.20 for the fixed 1,799-draw plan. The new metadata exposes executed trials, realized trade counts, average commitment and stop reason while retaining the legacy key.
 - Coinbase snapshot validation inspects raw storage order so a sorting read cannot hide out-of-order rows. Its cross-timeframe test demonstrates one confirmed missing UTC daily bucket with a positive finer candle and one unresolved empty day.
 - Full tests, host launch limitations and the timing calibration result are documented in `docs/PHASE6D_HANDOFF.md`.
+
+## Phase 7 bounded implementation review
+
+Verified signed GET route restrictions and credential redaction with offline fakes. Replayed fresh, expired and backfilled quote inputs against the simulated clock and checked fill prices, closed-trade P&L and checkpoint stability. Historical fill serialization passed the pre-Phase 5 byte checks. Robinhood request and response compatibility remains unverified on the supervisor host.
