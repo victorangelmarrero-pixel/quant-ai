@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Benchmark installed Ollama models on a tiny labelled financial-text set (local only, stdlib)."""
 
 import json
