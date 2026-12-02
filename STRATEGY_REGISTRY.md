@@ -17,6 +17,13 @@ Classifications are LONG CANDIDATE, SHORT CANDIDATE (research-only), WAIT, AVOID
 Multi-timeframe: a higher-timeframe trend (EMA20/50) enters only from bars whose close time
 <= the lower-timeframe bar's close time (`strategies/mtf.py`); opposing trend is reported as conflicting evidence.
 
+## BTC/USD 12-hour snapshot experiment
+
+The offline [registered comparison](docs/btc_12h_preregistration.md) covered always-cash,
+simple momentum and the existing OLS forecast. Zero of three rules passed the retrospective
+screen. The historical test block was already seen, and the reserved future holdout has not
+been evaluated. The experiment remains an unproven research hypothesis.
+
 ## Anomaly detectors (`quant_ai/anomaly/`), OHLCV only
 | Detector | Statistic (all use bars before the move for scale) | Bias semantics |
 |---|---|---|
