@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from contextlib import ExitStack
 from datetime import UTC, date, datetime
 
@@ -99,8 +100,36 @@ def _coverage_command(root):
     return 0
 
 
+def _external_command(argv: list[str]) -> int:
+    from quant_ai.data import external
+
+    parser = argparse.ArgumentParser(prog="quant_ai.data external")
+    commands = parser.add_subparsers(dest="action", required=True)
+    refresh_parser = commands.add_parser("refresh")
+    refresh_parser.add_argument("--dataset", choices=external.DATASETS)
+    refresh_parser.add_argument("--force", action="store_true")
+    commands.add_parser("status")
+    args = parser.parse_args(argv)
+    ok = True
+    try:
+        if args.action == "refresh":
+            names = [args.dataset] if args.dataset else external.DATASETS
+            for name in names:
+                if not external.refresh(name, root=external.DEFAULT_ROOT, force=args.force):
+                    ok = False
+        print(json.dumps(external.health(root=external.DEFAULT_ROOT), indent=2, default=str))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="quant_ai.data")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["external"]:
+        return _external_command(argv[1:])
+    parser = argparse.ArgumentParser(
+        prog="quant_ai.data", epilog="Run quant_ai.data external --help for OpenBB cache commands."
+    )
     parser.add_argument("command", choices=["update", "status", "acquire", "coverage"])
     parser.add_argument("--watchlist", default="config/watchlist.toml")
     parser.add_argument("--universe", default="config/universe.toml")
