@@ -60,3 +60,7 @@ Codex encontró dos ambigüedades al implementar. No se ha visto ningún resulta
 
 1. **Pesos con ETF retenidas:** las ETF que siguen en el top 3 no se operan y su peso puede desviarse del tercio. Solo las ETF nuevas se compran, repartiendo en partes iguales el efectivo liberado por las ventas de esa semana (más el efectivo libre). "Mismo peso" aplica solo al momento de cada compra.
 2. **Día de decisión festivo:** la decisión se toma al cierre del último día hábil de la semana con vela en el snapshot (si el viernes es festivo, el jueves; y así sucesivamente). El reentrenamiento anual ocurre en la primera decisión semanal de enero. La ejecución sigue siendo en la siguiente apertura disponible.
+
+## Enmienda 2 (3 de diciembre de 2026, antes de calcular cualquier resultado)
+
+El snapshot no tiene VWAP diario y no se puede reconstruir exacto. Se elimina la característica `VWAP0` de Alpha158; se usan las 157 restantes sin otro cambio. No se usa ningún sustituto aproximado.
