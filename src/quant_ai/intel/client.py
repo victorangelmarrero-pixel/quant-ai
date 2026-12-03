@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MODELS = ("qwen3.5:2b", "qwen3.5:4b", "qwen3.5:9b")
+DEFAULT_TIMEOUT = 15
 MAX_RESPONSE = 256 * 1024
 JSON_TYPES = {
     "object": (dict,),
@@ -181,7 +182,7 @@ def _http(port, path, body, timeout):
 
 
 class Client:
-    def __init__(self, *, timeout=15, _port=11434):
+    def __init__(self, *, timeout=DEFAULT_TIMEOUT, _port=11434):
         self.timeout = timeout
         self._port = _port
 

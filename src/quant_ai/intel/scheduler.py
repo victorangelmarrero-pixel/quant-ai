@@ -44,24 +44,36 @@ def power_ok():
     return "'Battery Power'" in stats and bool(levels) and all(20 < level <= 100 for level in levels)
 
 
-def worker_ready(path, now, runway):
+def worker_block_reason(path, now, runway):
     health = decode(path.read_bytes())
     beat = datetime.fromisoformat(health["heartbeat"])
-    if not 0 <= (now - beat).total_seconds() <= 60:
-        return False
-    if (
-        health.get("simulated_clock") is not False
-        or health.get("late_tick")
-        or health.get("tick_in_progress")
-        or health.get("phase") in {"tick", "anchor", "recover"}
-    ):
-        return False
+    age = (now - beat).total_seconds()
+    if age < 0:
+        return "Paper-worker heartbeat is in the future."
+    if age > 60:
+        return "Paper-worker heartbeat is older than 60 seconds."
+    if health.get("simulated_clock") is not False:
+        return "Paper-worker clock is simulated or unknown."
+    if health.get("late_tick"):
+        return "Paper worker reports a late tick."
+    if health.get("tick_in_progress") or health.get("phase") in {"tick", "anchor", "recover"}:
+        return "Paper worker is processing, anchoring, or recovering a tick."
     hour = now.replace(minute=0, second=0, microsecond=0)
     if 3600 - (now - hour).total_seconds() <= runway:
-        return False
+        return f"The next paper tick is within the required {runway:g}-second runway."
     if health["status"] == "waiting":
-        return health["as_of"] is None and beat >= hour
-    return health["status"] == "healthy" and datetime.fromisoformat(health["as_of"]) == hour
+        if health["as_of"] is None and beat >= hour:
+            return None
+        return "Waiting worker has a checkpoint or its heartbeat predates the current hour."
+    if health["status"] != "healthy":
+        return "Paper-worker status is neither healthy nor waiting."
+    if datetime.fromisoformat(health["as_of"]) != hour:
+        return "Paper-worker checkpoint is outside the current hour."
+    return None
+
+
+def worker_ready(path, now, runway):
+    return worker_block_reason(path, now, runway) is None
 
 
 @dataclass(frozen=True)
