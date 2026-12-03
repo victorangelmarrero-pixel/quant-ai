@@ -1,5 +1,7 @@
 # Project state
 
+**OpenBB data integration**. The data CLI supports optional cached macro and futures datasets through an isolated, free-only bridge. See [OpenBB integration](docs/OPENBB_INTEGRATION.md).
+
 **Phase 7 T4**. The equity/ETF paper worker adds a NYSE session clock, immutable Yahoo batches, 65 isolated books, and a separate audit journal and LaunchAgent renderer. See [Operations](docs/OPERATIONS.md).
 
 **Phase 7 T1**. The paper worker journals committed observations, signals, simulated orders and fills, and accounting snapshots. The audit CLI supports local anchoring, verification, export, and independent ledger reconciliation. See [Audit integrity](docs/AUDIT_INTEGRITY.md).
@@ -109,3 +111,6 @@ Leverage is now a permanent configurable RESEARCH/SIMULATION requirement (1x-10x
 
 ## 2026-11-30 launch status
 - Crypto paper worker: LaunchAgent `com.quantai.phase7`, root data/paper/phase7, scheduled start 2026-11-30T07:00:00Z (first tick 08:00Z). Equity worker: `com.quantai.phase7equity`, root data/paper/phase7-equity, activates at the 09:30 ET open on 2026-11-30 if readiness passes (else next session). Dashboard with Trade Tracker on http://127.0.0.1:8766 (old 8765 instance untouched, lacks tracker routes). See docs/OPERATIONS.md and docs/REQUIREMENTS_TRACEABILITY.md.
+## Local intelligence research
+
+- Added a standalone Ollama bull/bear debate with a veto-only adapter, validated local cache and JSONL archive. The paper workers have no debate integration. See [Local intelligence](docs/LOCAL_INTELLIGENCE.md#bullbear-debate).

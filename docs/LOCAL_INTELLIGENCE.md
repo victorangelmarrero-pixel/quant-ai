@@ -136,3 +136,74 @@ A timeout, rejection, invalid/missing signature, expired file, Ollama
 unavailability or other failure means advice is absent and the deterministic
 engine proceeds unchanged. Signing and consumption are a contract for a
 future integration.
+
+## Bull/bear debate
+
+The debate is a local research filter for an existing deterministic candidate.
+The technical analyst interprets allowlisted signal features, the sentiment
+analyst classifies supplied public headlines, and the fundamental analyst
+summarizes supplied public text. An analyst with no input reports why it is
+unavailable. Bull argues first, Bear rebuts Bull, Bull responds once, and Judge
+returns `support` or `no_trade`. Confidence and uncertainty are categorical.
+Each cited key must correspond to an input actually supplied to the debate.
+The judge's invalidation labels name a supplied numeric feature and direction
+only. The candidate's deterministic stop is the sole numeric invalidation.
+
+Calls run sequentially through the existing local scheduler. All roles use
+`qwen3.5:4b` by default. You can select `qwen3.5:9b` for Judge. If a scheduled
+model or another required part of the debate is unavailable, advice is absent.
+
+```sh
+.venv/bin/python -m quant_ai.intel debate --features-json features.json \
+  --headlines-json headlines.json --judge-model qwen3.5:9b --dry-run
+```
+
+The feature file includes a symbol, UTC cutoff, deterministic feature map and
+sources covering every input, including any optional headlines and fundamentals.
+For each source, use the availability time of the supplied revision.
+
+```json
+{
+  "symbol": "BTC/USD",
+  "as_of": "2026-11-30T16:05:00+00:00",
+  "sources": [
+    {
+      "source_id": "public-research-snapshot",
+      "observed_at": "2026-11-30T16:00:00+00:00",
+      "available_at": "2026-11-30T16:04:00+00:00"
+    }
+  ],
+  "features": {"signal_score": 0.25},
+  "macro_features": {"effr": 4.0},
+  "fundamental": "The issuer reported higher assets in its public filing."
+}
+```
+
+`macro_features` and `fundamental` are optional. The macro allowlist contains
+`effr` and `cot_net_positioning`. The optional headline file is a JSON array
+of up to eight public headline strings, cited as `headline_1`, `headline_2`,
+and so on. The combined evidence has a bounded prompt budget. Dry runs print
+the prompts, schemas and placeholders for earlier rounds without inference or
+archive writes. Completed debates have a 24-hour disk cache keyed by canonical
+inputs, source metadata, cutoff and model tags. Each run, including a cache
+hit or a failed debate, archives its result under
+`data/intel/debates/<UTC recording date>.jsonl`. Cache files are under
+`data/intel/debate_cache/`. Use `--root` to set the parent of both directories.
+The scheduler keeps its usual shared lock and provenance location.
+
+Python callers can run `Debate(Scheduler()).run(...)` and pass the result to
+`apply_debate` for the same symbol and candidate evaluation. With no candidate,
+the adapter returns `no_deterministic_signal`. A valid judge veto suppresses
+the candidate before risk evaluation. A support result, missing advice or a
+failed debate passes the identical proposal to the deterministic RiskEngine.
+The adapter records `advice_absent` for the latter paths. It uses risk preview
+by default and returns the risk decision when risk runs. Only deterministic
+risk can approve, reduce or reject a candidate that reaches it. This adapter
+is for standalone research. The signed cohort contract above governs future
+worker integration.
+
+LLM backtests over pre-training history are contaminated by look-ahead because
+the model can already know later events. Only a pre-registered forward paper
+comparison can validate the filter. Compare the same deterministic strategy
+with and without debate over a common forward window, with identical costs,
+risk settings and the other cohort settings listed above.
