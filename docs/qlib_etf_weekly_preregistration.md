@@ -53,3 +53,10 @@ Se reporta además: neto, profit factor, caída máxima, años positivos, númer
 ## Conteo de ideas
 
 Esta es la idea número 1 de la familia "Qlib". Cualquier variante posterior (otro universo, otro horizonte, otros parámetros) cuenta como idea nueva y no reemplaza este resultado.
+
+## Enmienda 1 (3 de diciembre de 2026, antes de calcular cualquier resultado)
+
+Codex encontró dos ambigüedades al implementar. No se ha visto ningún resultado. Se resuelven así:
+
+1. **Pesos con ETF retenidas:** las ETF que siguen en el top 3 no se operan y su peso puede desviarse del tercio. Solo las ETF nuevas se compran, repartiendo en partes iguales el efectivo liberado por las ventas de esa semana (más el efectivo libre). "Mismo peso" aplica solo al momento de cada compra.
+2. **Día de decisión festivo:** la decisión se toma al cierre del último día hábil de la semana con vela en el snapshot (si el viernes es festivo, el jueves; y así sucesivamente). El reentrenamiento anual ocurre en la primera decisión semanal de enero. La ejecución sigue siendo en la siguiente apertura disponible.
