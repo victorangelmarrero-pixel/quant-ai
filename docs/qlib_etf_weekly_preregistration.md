@@ -64,3 +64,9 @@ Codex encontró dos ambigüedades al implementar. No se ha visto ningún resulta
 ## Enmienda 2 (3 de diciembre de 2026, antes de calcular cualquier resultado)
 
 El snapshot no tiene VWAP diario y no se puede reconstruir exacto. Se elimina la característica `VWAP0` de Alpha158; se usan las 157 restantes sin otro cambio. No se usa ningún sustituto aproximado.
+
+## Enmienda 3 (3 de diciembre de 2026, antes de calcular cualquier resultado)
+
+1. **Ajuste del modelo:** filas diarias (como el ejemplo de Qlib). En cada reentrenamiento anual, los dos últimos años calendario completos antes del corte se reservan para la detención temprana (`early_stopping_rounds` del ejemplo); el resto de la historia purgada entrena. Sin otra búsqueda de parámetros.
+2. **Base de retorno:** retorno total. Los dividendos en efectivo registrados en el snapshot se acreditan a la cartera en su fecha ex y forman parte del objetivo de entrenamiento. Igual para SPY comprar y mantener y el mismo peso semanal.
+3. **Regla para cualquier otra ambigüedad técnica:** elegir lo más cercano al ejemplo de Qlib v0.9.7 o a las convenciones del motor de backtest del proyecto, y anotarlo aquí como enmienda antes de correr la prueba.
