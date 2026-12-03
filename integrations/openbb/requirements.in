@@ -1,0 +1,12 @@
+# Isolated OpenBB environment (.venv-openbb). Only providers usable without paid keys.
+openbb-core==2.0.1
+openbb-platform-api==2.0.1
+openbb-federal-reserve==2.0.0
+openbb-cftc==2.0.0
+openbb-cboe==2.0.0
+openbb-deribit==2.0.0
+openbb-oecd==2.0.0
+openbb-economy==2.0.0
+openbb-derivatives==2.0.0
+openbb-fixedincome==2.0.0
+openbb-crypto==2.0.0
