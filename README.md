@@ -1,77 +1,105 @@
 # Quant AI
 
-Local-first quantitative trading research platform. Deterministic Python does all
-calculation; the default runtime uses zero external AI tokens. Research and paper
-trading only until separately authorized. Not financial advice.
+A local research platform that tries to answer one question honestly: **does this trading rule still make money after realistic costs, on data it has never seen?**
 
-## Setup
-```bash
-/opt/homebrew/bin/python3.12 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest && .venv/bin/ruff check .
-```
-Market data (free, keyless; small defaults):
-```bash
-.venv/bin/python -m quant_ai.data update --days 5   # watchlist in config/watchlist.toml
-.venv/bin/python -m quant_ai.data status
-.venv/bin/pytest -m live                            # optional live smoke test (network)
-```
-Scan the cached market (no network, no AI; add `--refresh` to update data first):
-```bash
-.venv/bin/python -m quant_ai.scanner scan --top 10      # ranked research candidates (heuristic)
-.venv/bin/python -m quant_ai.scanner scan --all --dry-run --timeframes 1h,1d
-```
-## Offline backtesting
+It covers data collection, backtesting, a risk engine, paper-trading bots that run around the clock, and a live dashboard. Every idea gets written rules before it is tested, and every result is kept, including the losers.
 
-```bash
-.venv/bin/python -m quant_ai.backtest run --symbols SPY QQQ --timeframe 1d --position-usd 15
-.venv/bin/python -m quant_ai.backtest validate --symbols SPY --timeframe 1d
-.venv/bin/python -m quant_ai.backtest anomalies --timeframe all
-.venv/bin/python -m quant_ai.backtest smallaccount --symbols BTC/USD --timeframe 1h --json
-.venv/bin/python -m quant_ai.backtest leverage --symbols SPY BTC/USD --timeframe 1d --profile all
-```
+> **Status, 29 December 2026.** Paper money only. After testing more than one million rule variations, three strategies were profitable in historical simulation and are now running live on paper. **None has made money live yet.** Nothing here is financial advice.
 
-The default account starts at $100. Use `--as-of` for an ISO 8601 cutoff, `--data-dir` for an
-alternate cache, and `--json` for audit rows and statistics. Each report states data provenance,
-coverage and survivorship bias. The short cache is suitable for exercising research mechanics.
-The default verdict is **NO SUPPORTED PROFITABILITY CLAIM**.
+![Replay of the bot's recorded decisions](docs/media/bot-decisions.gif)
 
-Status and next steps: `PROJECT_STATE.md`. Design: `ARCHITECTURE.md`.
+*The bot replaying its own recorded decisions on Bitcoin. Real log, simulated money. The dashboard is in Spanish.*
 
-### Phase 5 offline portfolio research
+## The three that made money in backtests
 
-```bash
-python -m quant_ai.portfolio plan --capital 100 --profile aggressive --as-of 2026-11-27T18:00:00Z
-python -m quant_ai.portfolio plan --capital 100 --assume-edge-bps day_trading=250 --json
-python -m quant_ai.backtest adaptive-exits --symbols SPY --timeframe 1d --json
-python -m quant_ai.risk kill-switch status
-python -m quant_ai.risk kill-switch engage
-python -m quant_ai.risk kill-switch reset --confirm RESET-RISK-KILL-SWITCH
-```
+All figures are simulated, after costs, with $1,500 per trade.
 
-These commands use cached data and simulated costs. The planner defaults to 1× and
-keeps the full allocation in cash when no candidate has a positive validated edge.
-The style assumption is an explicit hypothetical gross-return input. Risk decisions
-and the kill switch persist in the selected data directory.
+| | ⭐ 200-day trend | ⭐ Calm and breakout | ⭐ Noise zone |
+|---|---|---|---|
+| Market | 7 cryptocurrencies | 7 cryptocurrencies | QQQ (Nasdaq-100 ETF) |
+| Idea | Hourly trend entry, only above the 200-day average | Buy the breakout after an unusually quiet period | Trade intraday moves outside the normal range, long or short |
+| Period | Jul 2015 to Jun 2024 | Jul 2015 to Jun 2024 | 2016 to Nov 2026 |
+| Net profit | $22,295 | $19,079 | $1,403 |
+| Trades | 962 | 472 | 2,329 |
+| Profit factor | 1.75 | 2.70 | 1.25 |
+| Maximum drawdown | $2,343 | $1,328 | $164 |
+| Positive years | 9 of 9 | 10 of 10 | 10 of 11 |
+| One-shot test on later data | Not run | $2,652, profit factor 1.47 | Not blind |
+| Live on paper | Day 5 of 180, no trades yet | Day 4 of 180, no trades yet | Day 2 of 180, no trades yet |
 
-## Dashboard (Phase 6B)
-Local, dark-themed Streamlit + Plotly terminal over read-only research outputs and an isolated simulated paper account.
+**Why I don't call any of them proven:**
 
-```bash
-pip install -e ".[dashboard]"      # streamlit + plotly (free, local)
-scripts/run_dashboard.sh           # http://127.0.0.1:8501 ; stop with Ctrl-C
-```
-- Modes: **Backtest** (historical research outputs), **Paper** (simulated account in `data/paper/`, no broker), **Live** (visibly locked; `paper.LIVE_ENABLED` is a constant `False`).
-- Pages: Overview, Paper Trading, Strategy Lab, Opportunities (scanner + candlestick asset detail), Trade History, Capital (deposits, TWR/MWR, hypothetical projections), Risk Center, System Health.
-- It reads `data/reports/*/results.json`, `data/manifest.json`, research snapshots and the risk journal **read-only**; it never opens `quant.duckdb`, never writes research data, and never changes the kill switch.
-- Optional delayed Yahoo quotes (free) refresh every 60 s in Paper mode and can be toggled off. Free data is never labelled real-time.
-- Paper v1 limits: long-only, 1x, manual orders, assumed 8 bps/side costs, fail-closed on stale data / kill switch / insufficient cash. Quant AI does not auto-trade (no validated edge). Phase 7 wires validated engine decisions and broker verification.
+- **200-day trend** was chosen on the same years shown above, so that profit is optimistic. It lost money on other coins and at Robinhood's crypto costs.
+- **Calm and breakout** was picked from 94,320 combinations. Without its 5 best trades, the later test makes $0. It also missed two of its statistical checks (Reality Check p = 0.056, Deflated Sharpe near 0).
+- **Noise zone** came from published research that already covered these years. Buying and holding QQQ made $7,935 over the same period, with a 35.6% drawdown.
 
-## Trading terminal (Phase 6C)
-Professional React/TypeScript terminal (Vite, Tailwind, TradingView Lightweight Charts, Plotly) on a local FastAPI service.
-```bash
-pip install -e ".[terminal]" && scripts/run_terminal.sh     # http://127.0.0.1:8765
-```
-Terminal (candlesticks, watchlist, order ticket, positions/orders/activity), Strategy Lab, Portfolio, Risk, System. Paper mode uses the
-isolated simulated account; Live is locked; research data is read-only. Details, licences and limits: `docs/TERMINAL.md`; screenshots: `docs/screenshots/`.
-The Streamlit dashboard remains as an internal diagnostic tool (`scripts/run_dashboard.sh`).
+Rules and full results: [200-day trend](docs/crypto_trend_week_preregistration.md) · [Calm and breakout](research/crypto-lab/resultado.md) · [Noise zone](research/nasdaq-noise-zone/resultado.md)
+
+## Everything that was tested
+
+| Study | Variations | Outcome |
+|---|---|---|
+| [Gold, oil, SPY and VOO](research/gold-oil-spy/resultado.md) | 810,080 | 0 passed |
+| [Nasdaq futures: opening range, IFVG, failed auction, order flow](docs/strategy_lab_informe.md) | 206,597 | 0 passed |
+| [Crypto lab](research/crypto-lab/resultado.md) | 94,320 | 1 selected: calm and breakout |
+| [4-hour crypto breakouts](docs/hyper_breakout_informe.md) | 2,938 | Fixed rules met their criteria, then lost $879 in the latest year; the best version from the search failed |
+| [Order-flow prediction](docs/orderflow_edge_informe.md) | 1,232 | 0 passed; the signal is far smaller than the cost |
+| [Strongest coins and wider 200-day trend](research/strongest-coins/resultado.md) | 20 | 0 passed |
+| [High-frequency trading](research/hft/resultado.md) | 19 | 0 of 5 on QQQ; no clear edge in 14 crypto versions |
+| [Reddit signals](research/reddit-signals/resultado.md) | 11 | 0 passed |
+| [QQQ day-trading ideas](research/qqq-day-trading-ideas/resultado.md) | 10 | 0 passed |
+| [ETF trend and rotation](research/etf-trend/resultado.md) | 8 | 0 passed |
+| [Bitcoin day trading](research/btc-day-trading/resultado.md) | 6 | 0 passed |
+| [Short selling](docs/shorts_result.md) | 10 | 0 passed |
+| [Ideas from AI trading bots](research/nasdaq-ai-ideas/resultado.md) | 2 | 1 passed alone, but did not replace the noise zone |
+| [Weekly ETF machine learning (Qlib)](docs/qlib_etf_weekly_result.md) | 1 | Failed |
+
+More studies on costs, exits, leverage and position size are in the [strategy registry](STRATEGY_REGISTRY.md), [`docs/`](docs) and [`research/`](research). Study write-ups are mostly in Spanish.
+
+## How ideas are tested
+
+1. Write the rule, the costs and the pass criteria **before** seeing results.
+2. Count every variation tried, so a lucky winner is judged against the size of the search.
+3. Charge fees and slippage, and report net profit, profit factor, drawdown and positive years.
+4. Open the reserved period once. No adjustments afterwards.
+5. Check the trade log for overlapping positions, and re-implement key results separately.
+6. Run survivors live on paper with frozen rules before trusting them.
+
+![Monte Carlo simulation](docs/media/monte-carlo.png)
+
+*10,000 resampled years for the best opening-range version. It looks profitable here, and **it still failed** its test on later data.*
+
+![3D parameter map](docs/media/parameter-map-3d.png)
+
+*Average profit across similar opening-range settings. A good strategy should show a wide profitable area, and this one doesn't.*
+
+## The live dashboard
+
+![Live paper-trading page](docs/media/live-paper-bot.png)
+
+*An earlier crypto test: 13 paper accounts, 132 trades, down $1,210.64 (0.93%).*
+
+![What the bot is thinking](docs/media/decision-board.png)
+
+*Each strategy shows which entry conditions are met for each coin, and why it is waiting.*
+
+More screens: [calm and breakout](docs/media/calm-breakout-live.png) · [decision log](docs/media/decision-log.png) · [lab results](docs/media/strategy-lab-results.png) · [crypto breakouts](docs/media/crypto-breakouts.png)
+
+## How it is built
+
+- **Research and bots:** Python 3.12, with deterministic calculations. No language model computes prices, sizes or risk.
+- **Dashboard:** FastAPI, React and TypeScript, with Vela, Lightweight Charts and Plotly.
+- **Safety:** real-money trading is disabled. The risk engine blocks trades on stale data, wide spreads or an active kill switch. The dashboard only listens on the local computer.
+
+| Folder | Contents |
+|---|---|
+| [`src/quant_ai`](src/quant_ai) | Data, backtesting, risk, strategies, paper engine and API |
+| [`frontend`](frontend) | Dashboard |
+| [`nasdaq-vivo`](nasdaq-vivo) | Noise-zone bot for an Alpaca paper account |
+| [`research`](research) | Rules, results and code of standalone studies |
+| [`docs`](docs) | Preregistrations, reports and design notes |
+| [`tests`](tests) | Automated tests |
+
+Setup steps are in [docs/SETUP.md](docs/SETUP.md). Market data is not included because the providers' terms may not allow sharing it, so tests that need the sample price files will fail until you supply your own data.
+
+Built with the help of AI coding tools; reviews of critical modules are logged in [REVIEW_LOG.md](REVIEW_LOG.md). Third-party notices are in [NOTICE](NOTICE).
