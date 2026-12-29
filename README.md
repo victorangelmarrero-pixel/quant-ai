@@ -14,7 +14,7 @@ It covers data collection, backtesting, a risk engine, paper-trading bots that r
 
 All figures are simulated, after costs, with $1,500 per trade.
 
-| | ⭐ 200-day trend | ⭐ Calm and breakout | ⭐ Noise zone |
+| | 200-day trend | Calm and breakout | Noise zone |
 |---|---|---|---|
 | Market | 7 cryptocurrencies | 7 cryptocurrencies | QQQ (Nasdaq-100 ETF) |
 | Idea | Hourly trend entry, only above the 200-day average | Buy the breakout after an unusually quiet period | Trade intraday moves outside the normal range, long or short |
