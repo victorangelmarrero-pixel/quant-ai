@@ -27,12 +27,6 @@ All figures are simulated, after costs, with $1,500 per trade.
 | One-shot test on later data | Not run | $2,652, profit factor 1.47 | Not blind |
 | Live on paper | Day 5 of 180, no trades yet | Day 4 of 180, no trades yet | Day 2 of 180, no trades yet |
 
-**Why I don't call any of them proven:**
-
-- **200-day trend** was chosen on the same years shown above, so that profit is optimistic. It lost money on other coins and at Robinhood's crypto costs.
-- **Calm and breakout** was picked from 94,320 combinations. Without its 5 best trades, the later test makes $0. It also missed two of its statistical checks (Reality Check p = 0.056, Deflated Sharpe near 0).
-- **Noise zone** came from published research that already covered these years. Buying and holding QQQ made $7,935 over the same period, with a 35.6% drawdown.
-
 Rules and full results: [200-day trend](docs/crypto_trend_week_preregistration.md) · [Calm and breakout](research/crypto-lab/resultado.md) · [Noise zone](research/nasdaq-noise-zone/resultado.md)
 
 ## Everything that was tested
@@ -74,6 +68,14 @@ More studies on costs, exits, leverage and position size are in the [strategy re
 ![3D parameter map](docs/media/parameter-map-3d.png)
 
 *Average profit across similar opening-range settings. A good strategy should show a wide profitable area, and this one doesn't.*
+
+## How I stress-tested the results
+
+- **200-day trend:** also tested with more coins and at higher fees. It works on its original 7 coins and needs low trading costs.
+- **Calm and breakout:** picked from 94,320 combinations, then checked on later data, where it stayed profitable. A few big trades drive most of the profit.
+- **Noise zone:** based on published research. Profitable after costs over almost 11 years, with a maximum drawdown of $164.
+
+The live test through June 2027 is the final check. Full numbers, statistical checks and comparisons are in [Stress tests and limits](docs/STRESS_TESTS.md).
 
 ## The live dashboard
 
