@@ -303,3 +303,48 @@ Verified signed GET route restrictions and credential redaction with offline fak
 ## 2026-11-30 Phase 7 launch work (Claude-verified only; no Codex review)
 - Journal/reconcile/feed/runner/tracker/equity worker/intel layer were implemented by Codex tasks and verified by Claude via full pytest, ruff, frontend build, a scratch rehearsal (65 portfolios, journal chain verify, reconcile) and a manual tamper check. NO independent Codex audit has been performed on `phase7/journal.py`, `reconcile.py`, `equity*.py`, `intel/`. Recommended before any claim: targeted review of journal/reconcile and cost model.
 - Claude edits: readiness treats fresh experiment as ready; equity gate tolerates Yahoo omitting the early-close partial final bar.
+
+## 2026-12-02 Phase 7 feed revision tolerance (Codex-implemented, Claude-verified; no independent Codex audit)
+- New `phase7/revisions.py`, used by `feed.py` (Coinbase 1h) and `equity_feed.py` (Yahoo 1h, SPY 1d). Accepted bars stay immutable; re-fetched revisions are tolerated up to 25 bps open/close, 100 bps high/low, 50% volume; dividend/split and accepted timestamps must match exactly; larger changes block with field/timestamp/size. Tolerated revisions are logged and appended to `<feed>/revisions.jsonl`.
+- Claude reviewed the diff, set the high/low limit to 100 bps (Codex used 25 bps for all), adjusted one Yahoo rejection test, and dry-ran the comparator read-only against today's live Coinbase data for the official feed: BTC/ETH revisions (max 4.8 bps BTC price, 59 bps ETH low) are now tolerated. Full pytest and ruff green. No data/ files, workers or journals were touched.
+
+## 2026-12-22 Phase 7 crypto-multi paper run (Codex-implemented, Claude-verified; no independent Codex audit)
+- New `--market crypto-multi`: 8 Robinhood-tradable coins, 28 days, catch-up of missed hours (recorded as `late_hours`, priced ASSUMED), 100/300 bps revision limits, confirmed-gap filling (`gaps.jsonl`), and Robinhood 401/429 retry with cooldown (403 still stops). Legacy crypto digest unchanged by test.
+- Claude reviewed the diff, ran full pytest and ruff (green), and rehearsed on live Coinbase data in a scratch directory: 24 missed hours caught up and reconciled across 65 portfolios with no discrepancies; one replay at day 28 took 106 s against the 600 s arrival window.
+- Started 2026-12-22T15:00Z as LaunchAgent `com.quantai.phase7multi`. The legacy root was not modified.
+
+## 2026-12-22 AI shadow experiment (Codex-implemented, Claude-verified; no independent Codex audit)
+- New `phase7/ai_shadow.py` and `intel/claude_api.py` (Claude API, fixed model, $10 UTC-month cap with worst-case reservations, reuse of paid stages). `intel/debate.py` now restricts evidence citations to the supplied keys.
+- Claude reviewed both diffs, made billing and account rejections visible in `health.json`, and ran full pytest (835 passed on the final code) and ruff.
+- Scratch rehearsals on real Coinbase candles with a fake model: 16 decisions, no overlaps, no evidence later than entry, repeat run made no new calls, key absent from every file. A 180-day replay took 57 s on the Mac and peaked at 291 MB.
+- The real SDK 2.24.0 was driven against a local mock server, including 11 failure types. No paid Claude call has been made, so real answers are still unverified.
+
+## 2026-12-22 Crypto-1500 and BTC trend200 paper runs (Codex-started, Claude-finished; no independent audit)
+- `--market crypto-1500` was started by Codex, which hit its usage limit after 4 minutes and could not run tests because the scratch copy lacked `src/quant_ai/data`. Claude reviewed its diff and finished it: Binance.US cost, LTC excluded, `spread_reference_bps` kept at 190, one test key fixed. New opt-in RiskEngine flags (`net_gain_over_loss`, `spread_reference_bps`) are off by default. The CRYPTO, CRYPTO_MULTI and AI shadow digests are pinned by test, and the live `crypto-multi` checkpoint digest matched after installation.
+- `phase7/trend200.py` was written and checked by Claude alone. At 60 bps round trip its ledger arithmetic matches the recorded trend200 results (+$19.76 and +$1.40 per $15).
+- Full pytest in the scratch copy, before trend200 was added: one failure, `tests/test_bot_costs.py::test_clean_drops_only_impossible_opens`, from another thread's work in progress. After installation the new, multi and risk tests passed; the full suite was not rerun.
+- Rehearsal on live Coinbase data: 72 missed hours, 13 portfolios reconciled, 56 fills, opening notionals $959 to $1,500.
+- Later the same day `btc-trend200` gained an hourly retry (`run-if-due`), written and tested by Claude. The rule, costs and preregistration are unchanged. BTC's 23:00 UTC bar is missing on 2 days in the 2015-2026 snapshot (2017-02-28, 2020-09-04) and Coinbase still does not supply either one, as 1h or 1m bars.
+
+## 2026-12-22: crypto shadow log and candidate versions
+
+- Codex (gpt-6.2-sol, medium) wrote the first `scripts/shadow_log.py` and its tests, then hit its usage limit. Claude reviewed it, moved it to the final costs and size, and wrote `scripts/shadow_candidates.py`. No second review.
+- Engine parity held on 11,258 closed trades in the design build. No overlapping positions in any replay.
+- The first candidate run broke (workers died, cause not confirmed) and was rerun from zero. Leverage first used terms the risk engine rejects; caught before any result and covered by a test.
+- Ruff clean and full pytest without failures after the last change.
+
+## 2026-12-24 Entry-after-jump and trailing-stop study (Claude, self-review)
+- Preregistered in docs/entry_exit_preregistration.md before running; 8 versions, 0 passed. Design period only.
+- Live crypto-1500 trades rechecked read-only: 72 of 72 follow the entry, stop, target and 7-hour rules; no overlaps.
+- `run_strategy`/`strategy_for` split out of `run_book`; the three base books replay identical to the saved ones.
+
+## 2026-12-24: position size and exit timing (self-review, no Codex)
+
+- Rules written before running; the 6 market exits were added after the descriptive tables, before any portfolio run.
+- Impossible BTC candle found after the first sizing run; both studies rerun without it, first results kept in `*-bad-candle/`.
+- 24,793 trades, 0 overlaps; full test suite and Ruff pass.
+
+## 2026-12-24: trigger study and 5-minute paper watcher (self-review, no Codex)
+
+- Rules written before the run; run once. The faster risk-engine shortcut gave identical trades and marks in 3 one-month checks.
+- 76,637 trades, 0 overlaps, at most 4 positions; full test suite and Ruff pass.

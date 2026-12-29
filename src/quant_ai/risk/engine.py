@@ -133,7 +133,7 @@ def cost_identity(cost):
     return "asset-cost-v1:" + sha256(cost.model_dump_json().encode()).hexdigest()
 
 
-def market_reasons(order, at, model_cost, *, evidence_cost=None):
+def market_reasons(order, at, model_cost, *, evidence_cost=None, spread_reference_bps=None):
     """Shared quality/evidence screen before allocation and again at decision time."""
     block = []
     if (
@@ -180,7 +180,7 @@ def market_reasons(order, at, model_cost, *, evidence_cost=None):
         block.append("opposite_higher_timeframe")
     if order.evidence_status is EvidenceStatus.UNVALIDATED and not order.assumed_edge_bps:
         block.append("unvalidated_edge")
-    model_spread = 2 * model_cost.half_spread_bps
+    model_spread = 2 * model_cost.half_spread_bps if spread_reference_bps is None else spread_reference_bps
     if None in (order.spread_proxy_bps, order.spread_baseline_bps, order.spread_mad_bps):
         block.append("spread_proxy_unavailable")
     elif (
@@ -204,14 +204,26 @@ class RiskEngine:
         costs: CostModel | None = None,
         leverage: LeverageConfig | None = None,
         mode: TradingMode = TradingMode.RESEARCH,
+        net_gain_over_loss: bool = False,
+        spread_reference_bps: float | None = None,
     ):
         self._journal = RiskJournal(data_dir)
         self._config = config if config is not None else PortfolioConfig()
         self._costs = costs if costs is not None else CostModel()
         self._leverage = leverage if leverage is not None else LeverageConfig()
         self._mode = mode
+        self._net_gain_over_loss = net_gain_over_loss
+        if spread_reference_bps is not None and not (
+            isfinite(spread_reference_bps) and spread_reference_bps > 0
+        ):
+            raise ValueError("spread reference must be positive and finite")
+        self._spread_reference_bps = spread_reference_bps
         self._experiment_switch = None
         policy = repr((self._config, self._costs, self._leverage, self._mode)).encode()
+        if net_gain_over_loss:
+            policy += b":net_gain_over_loss"
+        if spread_reference_bps is not None:
+            policy += f":spread_reference_bps={spread_reference_bps}".encode()
         self.policy_version = f"{POLICY_VERSION}:{sha256(policy).hexdigest()}"
 
     @property
@@ -236,7 +248,13 @@ class RiskEngine:
     def fork_experiment(self):
         """Reuse policy and the current switch, with independent hypothetical account state."""
         result = RiskEngine(
-            None, config=self.config, costs=self._costs, leverage=self._leverage, mode=self._mode
+            None,
+            config=self.config,
+            costs=self._costs,
+            leverage=self._leverage,
+            mode=self._mode,
+            net_gain_over_loss=self._net_gain_over_loss,
+            spread_reference_bps=self._spread_reference_bps,
         )
         try:
             with self._journal.transaction() as source:
@@ -333,7 +351,9 @@ class RiskEngine:
                 if "reject" in (cost.participation_policy, effective_cost.participation_policy)
                 else "reduce",
             )
-        block = market_reasons(order, at, model_cost, evidence_cost=cost)
+        block = market_reasons(
+            order, at, model_cost, evidence_cost=cost, spread_reference_bps=self._spread_reference_bps
+        )
         reservations = [] if preview else pending(connection, state, at)
         if state.trades_today + len(reservations) >= limits.max_daily_trades:
             block.append("max_trades_per_day")
@@ -421,6 +441,13 @@ class RiskEngine:
             return rejected(*reductions, "net_exposure_still_exceeded")
         if not liquidation_buffer_ok(order, cost, notional, leverage, self._leverage, carry):
             return rejected(*reductions, "stop_to_liquidation_buffer")
+        if self._net_gain_over_loss:
+            gain = order.side * (order.target - order.entry_ref) / order.entry_ref
+            loss = order.side * (order.entry_ref - order.stop) / order.entry_ref
+            gain -= cost.round_trip_fraction(notional, order.side, order.target / order.entry_ref)
+            loss += cost.round_trip_fraction(notional, order.side, order.stop / order.entry_ref)
+            if not (isfinite(gain) and isfinite(loss) and gain > loss):
+                return rejected(*reductions, "net_loss_exceeds_net_gain")
         target_cost = cost.round_trip_fraction(notional, order.side, order.target / order.entry_ref) + carry
         if not fill_economics_ok(
             order.entry_ref,

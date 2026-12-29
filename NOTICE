@@ -4,6 +4,8 @@ This product includes software developed by third parties:
 - TradingView Lightweight Charts(TM), Copyright (c) 2025 TradingView, Inc.
   Licensed under the Apache License 2.0. https://www.tradingview.com/lightweight-charts/
   This product uses TradingView Lightweight Charts(TM) for price charting.
+- Vela, Copyright (c) 2026 LuxAlgo. Licensed under the Apache License 2.0. https://velacharts.dev
+  This product includes the Vela charting library, developed by LuxAlgo.
 - Plotly.js, MIT License, Copyright (c) Plotly, Inc.
 - React, Vite, Tailwind CSS, FastAPI: MIT License.
 - Uvicorn: BSD 3-Clause License.

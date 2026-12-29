@@ -56,6 +56,19 @@ Paper Lab reads Phase 7 portfolios, equity curves, fill reasons and quote source
 
 The separate collector uses the read-only Keychain credential with a GET-only market-data allowlist. The Terminal reads its local cache. For supervisor verification, run `python -m quant_ai.phase7 quotes --once` from the repo with the project environment active. Successful stdout contains only symbols and bid/ask prices. See [Phase 7 plan](PHASE7_PLAN.md) for credential setup and live verification limits.
 
+## En vivo
+
+The default page (`#live`) follows every paper test in one place: net and gross results, Vela charts with simulated fills and discarded signals, each strategy's conditions per coin, decisions by hour, a month and day calendar, and a comparison of versions. It refreshes itself and is read-only: `/api/follow` opens no journal and writes nothing.
+
+- Any `data/paper/<folder>` with a `schedule.json` or `state.json` appears by itself. `config/live_tests.toml` only gives it a name, description and position. A run with a new state format needs an adapter like `api/live_trend.py`.
+- Hourly runs save only cumulative rejection counts, so `api/live_replay.py` replays the engine for the last completed hour in a low-priority process while the page is open. The page says whether the replay matches the saved fills and counts. The replay needs the same rules that started the run, and gets slower as the run grows.
+- Each panel says whether its figures were saved by the run (`Guardado por el bot`), rebuilt by the replay (`Reconstruido`) or simulated. `/api/follow/studies/{id}` serves the discard reasons of a study's `signals.parquet`, without any signal that starts or ends on or after `history_visible_until`.
+- The simulated-history calendar hides every trade closed on or after `history_visible_until`. Keep that date until the one-time comparison is finished.
+
+## Gráficas (prueba)
+
+This trial page (`#coin-charts`) charts each coin of the crypto paper run with [Vela](https://velacharts.dev) and marks the simulated fills on the hourly candles. It names the bot variant and account of every fill, and filters by both. It reads `state.json` and the feed files through `/api/coin-charts`, takes no journal lock and writes nothing. Times are in `America/Puerto_Rico`. Vela's license requires its on-chart mark to stay visible.
+
 ## Trade Tracker
 
 Open **Trade Tracker** from the Terminal watchlist sidebar or the top navigation. The table shows open and closed simulated trades with equal visibility for wins and losses. Search by trade ID, asset, or reason. Filter by portfolio, starting capital, strategy, asset, direction, outcome, source, and UTC entry date. Click a column header to sort all matches, and expand a row to inspect entry and exit fills, quote provenance, itemized costs, balances, configuration and the linked journal records with their hashes. UTC is the default display zone. The Puerto Rico option uses `America/Puerto_Rico` and applies to the timestamps in the tracker. Entry date filters and exports always use UTC.

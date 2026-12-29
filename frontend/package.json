@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@luxalgo/vela": "^0.11.5",
     "lightweight-charts": "^5.0.0",
     "plotly.js-dist-min": "^2.35.0",
     "react": "^18.3.1",

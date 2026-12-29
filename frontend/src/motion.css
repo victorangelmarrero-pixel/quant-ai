@@ -1,0 +1,100 @@
+/* Shared movement for every page. Durations and curves are set by motion.ts:
+   --t-micro 160ms, --t-base 280ms, --t-slow 450ms, --m-ease, --m-spring. */
+
+.plain { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ---------- odometer ---------- */
+.fig:has(> .roll) { position: relative; white-space: nowrap; font-variant-numeric: tabular-nums lining-nums; }
+.roll { user-select: none; --smear: color-mix(in srgb, currentColor 32%, transparent); }
+.reel { position: relative; display: inline-block; line-height: 1.2; clip-path: inset(0 -0.1em); }
+.reel::before { content: "0"; visibility: hidden; }
+.reel i { position: absolute; left: 0; top: 0; font-style: normal; transition: transform var(--t-slow) var(--m-ease); }
+.reel i::before { content: "0\A 1\A 2\A 3\A 4\A 5\A 6\A 7\A 8\A 9"; white-space: pre; }
+
+/* ---------- edge glow ---------- */
+.edge-glow { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity var(--t-slow) var(--m-ease); }
+.edge-glow::before, .edge-glow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgb(var(--i, 76 141 255) / 0.55), inset 0 0 26px rgb(var(--i, 76 141 255) / 0.3);
+  animation: edge-breathe 2.8s ease-in-out infinite alternate paused;
+}
+.edge-glow::before { -webkit-mask-image: linear-gradient(115deg, #000, transparent 58%); mask-image: linear-gradient(115deg, #000, transparent 58%); }
+.edge-glow::after { -webkit-mask-image: linear-gradient(295deg, #000, transparent 58%); mask-image: linear-gradient(295deg, #000, transparent 58%); animation-delay: -2.8s; }
+:has(> .edge-glow):has([data-busy="true"]) > .edge-glow { opacity: 1; }
+:has(> .edge-glow):has([data-busy="true"]) > .edge-glow::before, :has(> .edge-glow):has([data-busy="true"]) > .edge-glow::after { animation-play-state: running; }
+@keyframes edge-breathe { from { opacity: 0.25; } to { opacity: 1; } }
+
+/* ---------- text morph ---------- */
+.morphing { position: relative; display: inline-block; }
+.letters { position: relative; display: inline-block; white-space: pre; vertical-align: top; }
+.letters > span { display: inline-block; }
+.letters > [data-gone] { position: absolute; top: 0; pointer-events: none; }
+
+/* ---------- icons ---------- */
+.icon-swap { position: relative; display: inline-block; flex: none; width: 14px; height: 14px; }
+.icon-swap svg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; filter: blur(3px); transform: scale(0.5) rotate(-60deg); transition: opacity var(--t-micro) ease-out, filter var(--t-base) ease-out, transform var(--t-base) var(--m-spring); }
+.icon-swap svg[data-on="true"] { opacity: 1; filter: blur(0); transform: none; }
+
+/* ---------- ring to check ---------- */
+.load-ring { display: inline-block; flex: none; width: 0; height: 18px; opacity: 0; transition: width var(--t-base) var(--m-ease), opacity var(--t-micro); }
+.load-ring svg { display: block; width: 18px; height: 18px; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.load-ring:not([data-state="idle"]) { width: 26px; opacity: 1; }
+.load-ring-line { stroke: currentColor; stroke-dasharray: 0.28 1; transform-origin: 50% 50%; transition: stroke-dasharray var(--t-base) var(--m-ease), stroke var(--t-base); }
+.load-ring:not([data-state="idle"]) .load-ring-line { animation: load-turn 0.9s linear infinite; }
+.load-ring-fill { fill: rgb(var(--g, 34 176 125)); opacity: 0; transform: scale(0.6); transform-origin: 50% 50%; transition: opacity var(--t-micro), transform var(--t-base) var(--m-spring); }
+.load-ring-check { stroke: #0b0b0c; stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; }
+.load-ring[data-state="done"] .load-ring-line { stroke-dasharray: 1 0; stroke: rgb(var(--g, 34 176 125)); }
+.load-ring[data-state="done"] .load-ring-fill { opacity: 1; transform: none; transition-delay: 160ms; }
+.load-ring[data-state="done"] .load-ring-check { stroke-dashoffset: 0; opacity: 1; transition: stroke-dashoffset var(--t-base) var(--m-ease) 240ms, opacity 1ms 240ms; }
+@keyframes load-turn { to { transform: rotate(1turn); } }
+
+/* ---------- switch ---------- */
+.toggle { position: relative; display: inline-flex; align-items: center; gap: 10px; font-size: 14px; cursor: pointer; }
+.toggle input { position: absolute; left: 0; top: 0; width: 40px; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.toggle .track { position: relative; flex: none; width: 40px; height: 24px; border-radius: 999px; background: rgb(var(--hi, 255 255 255) / 0.16); box-shadow: inset 0 0 0 1px rgb(var(--hi, 255 255 255) / 0.24); transition: background var(--t-base) var(--m-ease); }
+.toggle .track i { position: absolute; left: 0; top: 0; border-radius: 999px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.45); }
+.toggle input:checked + .track { background: rgb(var(--g, 34 176 125) / 0.75); }
+.toggle input:focus-visible + .track { outline: 2px solid currentColor; outline-offset: 2px; }
+
+/* ---------- menus, one item after another ---------- */
+.pop { visibility: hidden; opacity: 0; transform: translateY(-6px) scale(0.98); transform-origin: top right; pointer-events: none; transition: opacity var(--t-micro) ease-out 200ms, transform var(--t-base) var(--m-ease) 160ms, visibility 0s 380ms; }
+.pop[data-open="true"] { visibility: visible; opacity: 1; transform: none; pointer-events: auto; transition: opacity var(--t-micro) ease-out, transform var(--t-base) var(--m-spring), visibility 0s; }
+.pop-item { opacity: 0; transform: translateY(-8px); transition: opacity var(--t-micro) ease-out calc(var(--out) * 30ms), transform var(--t-micro) ease-out calc(var(--out) * 30ms); }
+.pop[data-open="true"] .pop-item { opacity: 1; transform: none; transition: opacity var(--t-micro) ease-out calc(var(--in) * 35ms), transform var(--t-base) var(--m-spring) calc(var(--in) * 35ms); }
+
+/* New cards arrive in order. */
+@keyframes step-in { from { opacity: 0; transform: translateY(10px); } }
+.steps > * { animation: step-in var(--t-base) var(--m-ease) backwards; }
+.steps > :nth-child(2) { animation-delay: 40ms; }
+.steps > :nth-child(3) { animation-delay: 80ms; }
+.steps > :nth-child(4) { animation-delay: 120ms; }
+.steps > :nth-child(5) { animation-delay: 160ms; }
+.steps > :nth-child(6) { animation-delay: 200ms; }
+.steps > :nth-child(7) { animation-delay: 240ms; }
+.steps > :nth-child(n + 8) { animation-delay: 280ms; }
+
+/* ---------- curved path and genie ---------- */
+.arc-token { position: fixed; left: 0; top: 0; z-index: 60; padding: 6px 14px; border-radius: 999px; background: var(--pop, #1f1f22); border: 1px solid var(--line, #2a3140); box-shadow: 0 10px 30px rgb(0 0 0 / 0.5); font-size: 14px; font-weight: 600; white-space: nowrap; pointer-events: none; will-change: transform; }
+.genie { position: absolute; z-index: 5; pointer-events: none; }
+.genie > div { position: absolute; left: 0; width: 100%; overflow: hidden; transform-origin: 0 0; will-change: transform; }
+.genie * { animation: none !important; transition: none !important; }
+
+/* ---------- search ---------- */
+.seek { position: relative; display: inline-block; flex: none; width: 28px; height: 28px; border: 1px solid transparent; border-radius: 3px; overflow: hidden; vertical-align: middle; transition: width var(--t-base) var(--m-ease), border-color var(--t-base), background var(--t-base); }
+.seek[data-open="true"] { width: var(--full); border-color: #2a3140; background: #0b0d12; }
+.seek:focus-within { border-color: #4c8dff; }
+.seek button { position: absolute; left: 0; top: 0; width: 26px; height: 26px; display: grid; place-items: center; color: #8590a3; }
+.seek button:hover, .seek[data-open="true"] button { color: #d5d9e2; }
+.seek svg { width: 14px; height: 14px; }
+.seek input { position: absolute; inset: 0 auto 0 0; width: calc(var(--full) - 2px); padding: 0 8px 0 28px; border: 0; background: none; color: #d5d9e2; font: inherit; font-size: 12.5px; font-weight: 400; letter-spacing: normal; text-transform: none; outline: none; visibility: hidden; opacity: 0; transition: opacity var(--t-micro), visibility 0s var(--t-micro); }
+.seek[data-open="true"] input { visibility: visible; opacity: 1; transition: opacity var(--t-base) 60ms, visibility 0s; }
+.seek input::placeholder { color: #5c667a; }
+
+@media (prefers-reduced-motion: reduce) {
+  .reel i, .edge-glow, .icon-swap svg, .load-ring, .load-ring *, .toggle .track, .pop, .pop-item, .seek, .seek input { transition: none !important; }
+  .edge-glow::before, .edge-glow::after, .steps > * { animation: none !important; }
+  .load-ring[data-state="busy"] .load-ring-line { animation-duration: 2.4s !important; }
+}

@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 label=com.quantai.phase7
+if [[ "${1:-}" == --multi ]]; then
+  label=com.quantai.phase7multi
+elif [[ "${1:-}" == --1500 ]]; then
+  label=com.quantai.phase7-1500
+fi
 service="gui/$(id -u)/$label"
 destination="$HOME/Library/LaunchAgents/$label.plist"
 if /bin/launchctl print "$service" >/dev/null 2>&1; then

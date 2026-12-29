@@ -1,5 +1,6 @@
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { get } from "../api";
+import { Figure } from "./motion";
 
 /* ---------- data hooks ---------- */
 export function useInterval(fn: () => void, ms: number | null) {
@@ -62,7 +63,7 @@ export function Stat({ label, value, sub, tone = "", hint }: { label: string; va
   return (
     <div className="px-4 py-2 border-r border-line min-w-[128px]" title={hint}>
       <div className="th leading-4">{label}</div>
-      <div className={`num text-[17px] leading-6 font-medium ${tone}`}>{value}</div>
+      <div className={`num text-[17px] leading-6 font-medium ${tone}`}>{typeof value === "string" && /^[-+$\d.,%]+$/.test(value) ? <Figure>{value}</Figure> : value}</div>
       {sub !== undefined && <div className="text-xs text-mute num leading-4">{sub}</div>}
     </div>
   );

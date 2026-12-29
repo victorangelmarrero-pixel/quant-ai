@@ -1,0 +1,10 @@
+#!/bin/bash
+# Mantiene encendido el dashboard. launchd llama esto cada minuto y al entrar a la Mac.
+# Si ya hay uno usando el puerto (por ejemplo, arrancado a mano), no hace nada.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+port="${PORT:-8765}"
+if /usr/bin/nc -z 127.0.0.1 "$port" 2>/dev/null; then
+  exit 0
+fi
+PORT="$port" exec /bin/bash scripts/run_terminal.sh

@@ -19,20 +19,25 @@ export const baseLayout = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-export default function Plot({ data, layout, height = 260 }: { data: any[]; layout?: Record<string, unknown>; height?: number }) {
+export default function Plot({ data, layout, height = 260, onClick, tools = false }: { data: any[]; layout?: Record<string, unknown>; height?: number; onClick?: (point: any) => void; tools?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
+  const click = useRef(onClick);
+  click.current = onClick;
   useEffect(() => {
     let alive = true;
     loadPlotly().then((P) => {
       if (!alive || !ref.current) return;
-      P.react(ref.current, data, { ...baseLayout(), height, autosize: true, ...layout }, { displayModeBar: false, responsive: true });
+      P.react(ref.current, data, { ...baseLayout(), height, autosize: true, ...layout }, { displayModeBar: tools, displaylogo: false, responsive: true });
+      const el = ref.current as any;
+      el.removeAllListeners?.("plotly_click");
+      if (click.current) el.on("plotly_click", (e: any) => e.points?.[0] && click.current?.(e.points[0]));
       setReady(true);
     });
     return () => {
       alive = false;
     };
-  }, [data, layout, height]);
+  }, [data, layout, height, tools]);
   useEffect(() => {
     const el = ref.current;
     return () => {

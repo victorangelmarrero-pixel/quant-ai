@@ -21,6 +21,7 @@ from quant_ai.data.providers.yahoo import YahooProvider
 from quant_ai.data.validation import row_integrity_mask, utc_timestamps
 from quant_ai.phase7 import engine, feed
 from quant_ai.phase7.profiles import EQUITY_DELAY, equity_profile
+from quant_ai.phase7.revisions import audit_revisions, compare_revisions
 
 BATCH = "yahoo-equity.parquet"
 BOOTSTRAP = pd.Timedelta(days=14)
@@ -90,11 +91,17 @@ def refresh(directory: Path, *, provider=None, clock=_now):
             incoming["adjusted_close"] = float("nan")
             _validate(incoming, tf)
             if old is not None:
-                accepted = old.set_index("ts")[BAR_COLUMNS[1:]]
-                overlap = incoming.set_index("ts")[BAR_COLUMNS[1:]].reindex(accepted.index)
-                matches = accepted.eq(overlap) | (accepted.isna() & overlap.isna())
-                if not matches.fillna(False).all().all():
-                    raise ValueError(f"{symbol} Yahoo revised previously accepted {tf.value} bars")
+                report = compare_revisions(
+                    old, incoming, context=f"{symbol} Yahoo revised previously accepted {tf.value} bars"
+                )
+                audit_revisions(
+                    directory,
+                    checked_at=cutoff,
+                    source="Yahoo",
+                    symbol=symbol,
+                    timeframe=tf.value,
+                    report=report,
+                )
             staged.append((symbol, tf, old, incoming))
 
         received = engine.utc(clock())

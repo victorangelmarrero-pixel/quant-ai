@@ -1,5 +1,6 @@
 """The equity worker uses only the offline Yahoo fixture in these tests."""
 
+import json
 import logging
 from datetime import date
 from types import SimpleNamespace
@@ -23,7 +24,8 @@ MIN = pd.Timedelta(minutes=1)
 
 class Yahoo:
     def __init__(self):
-        self.revise = False
+        self.revise = {}
+        self.missing = None
         self.fail = False
         self.calls = 0
 
@@ -38,8 +40,10 @@ class Yahoo:
         bars = make_bars(grid).assign(open=100.0, high=100.1, low=99.9, close=100.0, volume=20_000.0)
         if tf is Timeframe.D1:
             bars.loc[bars.ts.eq(OPEN), "dividend"] = 1.0
-        if self.revise and symbol == "AAPL":
-            bars.loc[bars.ts.idxmin(), "volume"] += 1
+        for field, value in self.revise.get((symbol, tf), {}).items():
+            bars.loc[bars.ts.idxmin(), field] = value
+        if self.missing is not None and (symbol, tf) == self.missing[:2]:
+            bars = bars.loc[bars.ts.ne(self.missing[2])]
         return bars
 
 
@@ -84,11 +88,12 @@ def test_yahoo_batch_completed_grid_and_rejects_revision_and_partial_failure(set
     assert all(m.bars.fetched_at.eq(now[0]).all() for m in bars)
     assert all(t.tz_convert(NY).minute == 30 for t in bars[0].bars.ts)
     now[0] += 61 * MIN
-    provider.revise = True
-    with pytest.raises(ValueError, match="revised previously accepted"):
+    provider.revise["AAPL", Timeframe.H1] = {"high": 102.0}
+    with pytest.raises(ValueError, match=r"AAPL Yahoo revised .* 1h bars: high at .*limit 1\.00%"):
         equity_feed.refresh(args.feed)
     assert path.read_bytes() == original
-    provider.revise, provider.fail = False, True
+    provider.revise.clear()
+    provider.fail = True
     with pytest.raises(TransientProviderError):
         equity_feed.refresh(args.feed)
     assert path.read_bytes() == original
@@ -98,6 +103,60 @@ def test_yahoo_batch_completed_grid_and_rejects_revision_and_partial_failure(set
     hourly = refreshed.loc[refreshed.timeframe == "1h"]
     assert hourly.loc[hourly.ts.eq(OPEN), "fetched_at"].eq(OPEN + 71 * MIN).all()
     assert hourly.loc[hourly.ts.eq(OPEN + 60 * MIN), "fetched_at"].eq(now[0]).all()
+
+
+def test_yahoo_audits_small_hourly_and_daily_revisions_and_preserves_history(setup, caplog):
+    args, _, provider, now, _ = setup
+    now[0] = OPEN + 71 * MIN
+    equity_feed.refresh(args.feed)
+    old = equity_feed.read(args.feed)
+    provider.revise["AAPL", Timeframe.H1] = {"volume": 20_001.0}
+    provider.revise["SPY", Timeframe.D1] = {"close": 100.05}
+    now[0] = CLOSE + 5 * MIN
+    equity_feed.refresh(args.feed)
+    indexed = ["symbol", "timeframe", "ts"]
+    old = old.set_index(indexed).sort_index()
+    new = equity_feed.read(args.feed).set_index(indexed)
+    pd.testing.assert_frame_equal(new.loc[old.index], old)
+    assert new.at[("SPY", "1d", OPEN), "adjusted_close"] == pytest.approx(101.0)
+
+    rows = [json.loads(line) for line in (args.feed / "revisions.jsonl").read_text().splitlines()]
+    assert len(rows) == 2
+    for row, symbol, timeframe, field, relative in [
+        (rows[0], "AAPL", "1h", "volume", 1 / 20_000),
+        (rows[1], "SPY", "1d", "close", 0.05 / 100),
+    ]:
+        assert (row["ts"], row["source"], row["symbol"], row["timeframe"]) == (
+            now[0].isoformat(),
+            "Yahoo",
+            symbol,
+            timeframe,
+        )
+        assert row["counts"][field] == sum(row["counts"].values()) == 1
+        assert row["max_relative_diffs"][field] == pytest.approx(relative)
+        assert row["worst_timestamps"] == [old.loc[(symbol, timeframe)].index[0].isoformat()]
+    assert [r.levelno for r in caplog.records if "tolerated revisions" in r.message] == [logging.WARNING] * 2
+
+
+@pytest.mark.parametrize("field", ["dividend", "split_ratio", "ts"])
+def test_yahoo_rejects_corporate_action_changes_and_missing_accepted_bars(setup, field):
+    args, _, provider, now, _ = setup
+    now[0] = OPEN + 71 * MIN
+    equity_feed.refresh(args.feed)
+    path = args.feed / equity_feed.BATCH
+    original = path.read_bytes()
+    batch = equity_feed.read(args.feed)
+    stamp = batch.loc[(batch.symbol == "SPY") & (batch.timeframe == "1d"), "ts"].iloc[0]
+    if field == "ts":
+        provider.missing = ("SPY", Timeframe.D1, stamp)
+    else:
+        provider.revise["SPY", Timeframe.D1] = {field: 2.0}
+    now[0] = CLOSE + 5 * MIN
+    message = rf"SPY Yahoo revised previously accepted 1d bars: {field} at {stamp:%Y-%m-%dT%H}"
+    with pytest.raises(ValueError, match=message):
+        equity_feed.refresh(args.feed)
+    assert path.read_bytes() == original
+    assert not (args.feed / "revisions.jsonl").exists()
 
 
 def test_failed_readiness_defers_past_restart_to_next_open(setup):

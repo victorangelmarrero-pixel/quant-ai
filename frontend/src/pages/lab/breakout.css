@@ -1,0 +1,34 @@
+/* Only what the short lab does not already have. */
+.breakout .strategy { cursor: default; }
+.breakout .strategy:hover { background: var(--tint); }
+.breakout h3 { font-size: 16px; font-weight: 650; }
+.breakout .grid-scroll { overflow-x: auto; }
+.breakout table.cells { width: 100%; border-collapse: collapse; font-size: 14px; }
+.breakout .cells :is(th, td) { padding: 9px 12px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); font-weight: 500; }
+.breakout .cells :is(th, td):first-child { text-align: left; padding-left: 0; }
+.breakout .cells tbody th { white-space: normal; min-width: 90px; }
+.breakout .cells thead th { color: var(--faint); font-size: 13px; }
+.breakout .cells tr:last-child > * { border-bottom: 0; }
+.breakout .cells small { color: var(--faint); }
+.breakout .figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 24px; }
+.breakout .figures dt { color: var(--faint); font-size: 14px; }
+.breakout .figures dd { font-size: 21px; font-weight: 650; letter-spacing: -0.015em; }
+.breakout .tried { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.breakout .act { gap: 0; display: inline-flex; justify-self: start; align-items: center; min-height: 38px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--on); color: var(--ink); text-decoration: none; cursor: pointer; }
+.breakout .act .icon-swap { margin-right: 9px; }
+.breakout .act:hover { background: rgb(255 255 255 / 0.24); }
+.breakout .act:disabled { opacity: 0.6; cursor: default; }
+.breakout .ask { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 14px; }
+.breakout .ask label { display: grid; gap: 4px; color: var(--faint); font-size: 13px; }
+.breakout .ask :is(input:not([role="switch"]), select) { height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: rgb(0 0 0 / 0.25); color: var(--ink); font: inherit; font-size: 15px; color-scheme: dark; }
+.breakout .ask input[type="number"] { width: 120px; }
+.breakout .ask .toggle { display: inline-flex; gap: 10px; height: 38px; font-size: 15px; color: var(--ink); }
+.breakout .choice { flex-wrap: wrap; }
+.breakout .more { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 16px; }
+.breakout summary h2 { display: inline; }
+.breakout .part { border-top: 1px solid var(--line); padding-top: 14px; }
+.breakout .criteria { display: grid; gap: 6px; }
+.breakout .criteria li[data-ok="false"] { color: var(--loss); }
+.breakout .choice { border-radius: 22px; }
+.breakout .cap { display: inline-block; }
+.breakout .cap::first-letter { text-transform: uppercase; }

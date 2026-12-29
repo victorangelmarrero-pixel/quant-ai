@@ -27,6 +27,7 @@ FIRST = START + engine.HOUR
 class CandleEndpoint:
     def __init__(self):
         self.revision = None
+        self.revised_close = 101.5
         self.unavailable = False
         self.gap = None
         self.attempts = []
@@ -49,7 +50,7 @@ class CandleEndpoint:
                 98,
                 102,
                 99,
-                101,
+                self.revised_close if stamp == self.revision and "ETH" in parsed.path else 101,
                 12 if stamp == self.revision and "ETH" in parsed.path else 11,
             ]
             for stamp in reversed(timestamps)
@@ -98,7 +99,35 @@ def test_feed_cli_writes_complete_warmup_and_appends_idempotently(tmp_path, monk
     assert [path.read_bytes() for path in paths] == appended
 
 
-@pytest.mark.parametrize("failure", ["revision", "gap", "network", "capacity"])
+def test_feed_audits_small_revisions_without_changing_accepted_bars(tmp_path, caplog):
+    endpoint = CandleEndpoint()
+    refresh(tmp_path, endpoint, FIRST)
+    path = tmp_path / "ETH-USD.parquet"
+    old = pd.read_parquet(path)
+    endpoint.revision = START - 10 * engine.HOUR
+    endpoint.revised_close = 101.01
+    now = FIRST + engine.HOUR + pd.Timedelta(minutes=2)
+    refresh(tmp_path, endpoint, now)
+    new = pd.read_parquet(path)
+    pd.testing.assert_frame_equal(new.iloc[:-1], old)
+    assert new.ts.iloc[-1] == FIRST
+
+    audit = tmp_path / "revisions.jsonl"
+    row = json.loads(audit.read_text())
+    assert row["ts"] == now.isoformat()
+    assert (row["source"], row["symbol"], row["timeframe"]) == ("Coinbase", "ETH/USD", "1h")
+    assert row["counts"] == dict.fromkeys(engine.BAR_COLUMNS[1:], 0) | {"close": 1, "volume": 1}
+    assert row["max_relative_diffs"]["close"] == pytest.approx(0.01 / 101)
+    assert row["max_relative_diffs"]["volume"] == pytest.approx(1 / 11)
+    assert row["worst_timestamps"] == [endpoint.revision.isoformat()]
+    assert [r.levelno for r in caplog.records if "tolerated revisions" in r.message] == [logging.WARNING]
+
+    refresh(tmp_path, endpoint, now + pd.Timedelta(minutes=1))
+    assert len(audit.read_text().splitlines()) == 2
+    pd.testing.assert_frame_equal(pd.read_parquet(path), new)
+
+
+@pytest.mark.parametrize("failure", ["revision", "gap", "missing_accepted", "network", "capacity"])
 def test_feed_rejects_invalid_pair_before_replacing_either_file(tmp_path, monkeypatch, failure):
     endpoint = CandleEndpoint()
     first = refresh(tmp_path, endpoint, FIRST)
@@ -107,10 +136,16 @@ def test_feed_rejects_invalid_pair_before_replacing_either_file(tmp_path, monkey
     delays = []
     if failure == "revision":
         endpoint.revision = START - 10 * engine.HOUR
-        error, message = ValueError, "revised previously accepted"
+        error = ValueError
+        message = (
+            rf"ETH/USD Coinbase revised previously accepted bars: close at {endpoint.revision:%Y-%m-%dT%H}"
+        )
     elif failure == "gap":
         endpoint.gap = FIRST
         error, message = ValueError, "lacks full completed"
+    elif failure == "missing_accepted":
+        endpoint.gap = START - engine.HOUR
+        error, message = ValueError, rf"BTC/USD .*: ts at {endpoint.gap:%Y-%m-%dT%H}.*missing"
     elif failure == "network":
         endpoint.unavailable = True
         error, message = TransientProviderError, "503"

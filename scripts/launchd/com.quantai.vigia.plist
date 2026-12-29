@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AbandonProcessGroup</key>
+	<true/>
+	<key>Label</key>
+	<string>com.quantai.vigia</string>
+	<key>Nice</key>
+	<integer>10</integer>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/victor/Projects/quant-ai/.venv/bin/python</string>
+		<string>/Users/victor/Projects/quant-ai/scripts/vigia.py</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/Users/victor/Projects/quant-ai/data/vigia/vigia.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/victor/Projects/quant-ai/data/vigia/vigia.log</string>
+	<key>StartInterval</key>
+	<integer>300</integer>
+	<key>WorkingDirectory</key>
+	<string>/Users/victor/Projects/quant-ai</string>
+</dict>
+</plist>

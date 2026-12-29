@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { post } from "../api";
 import Plot, { baseLayout } from "../components/Plot";
+import { SearchField } from "../components/motion";
 import { Chip, Details, Empty, Loading, Panel, Seg, Stat } from "../components/ui";
 import { NA, isNum, money, num, pct, price, shortTime, tone } from "../format";
 import { useApp } from "../state";
@@ -24,8 +25,8 @@ export default function Portfolio() {
     return (
       <div className="h-full flex items-center justify-center">
         <div className="max-w-sm text-center">
-          <h1 className="text-[15px] font-semibold mb-1">No simulated account</h1>
-          <p className="text-mute text-sm mb-3">Create a $100 paper account to practise exactly as you would trade real money. No broker is involved and nothing is deposited anywhere.</p>
+          <h1 className="text-[15px] font-semibold mb-1">No account yet</h1>
+          <p className="text-mute text-sm mb-3">Create a $100 paper account to practise.</p>
           <button className="btn btn-primary" onClick={async () => (await post("/api/paper/create", { initial: 100 }), paper.reload())}>Create $100 paper account</button>
         </div>
       </div>
@@ -44,7 +45,7 @@ export default function Portfolio() {
     <div className="h-full overflow-y-auto p-3 flex flex-col gap-3">
       <div className="flex items-center gap-3">
         <h1 className="text-[15px] font-semibold">Portfolio</h1>
-        <Chip color="amber">SIMULATED · {acct.account_id}</Chip>
+        <span className="text-mute">{acct.account_id}</span>
         {/DEMO/.test(acct.label || "") && <Chip color="red" title={acct.label}>DEMONSTRATION DATA</Chip>}
         {mode !== "Paper" && <span className="text-xs text-mute">Showing the paper account regardless of mode.</span>}
       </div>
@@ -83,7 +84,6 @@ export default function Portfolio() {
           <PositionsTable acct={acct} reload={paper.reload} mode={mode} />
         </Panel>
         <Panel title="Contributions" bodyClass="p-3 flex flex-col gap-2">
-          <div className="text-xs text-mute">Recording a deposit only updates this simulation. Nothing here moves real money.</div>
           <div className="flex gap-2">
             <input className="input w-24 num" value={dep} onChange={(e) => setDep(e.target.value)} />
             <button className="btn btn-primary" onClick={async () => { await post("/api/paper/deposit", { amount: Number(dep) }); paper.reload(); }}>Record deposit</button>
@@ -98,11 +98,11 @@ export default function Portfolio() {
 
       <Panel
         title={`Trade history (${trades.length})`}
-        right={<><input className="input w-40" placeholder="Search symbol, strategy…" value={q} onChange={(e) => setQ(e.target.value)} /><Seg value={res} options={["all", "wins", "losses"] as const} onChange={setRes} /></>}
+        right={<><SearchField label="Search symbol, strategy…" width={200} value={q} onChange={setQ} /><Seg value={res} options={["all", "wins", "losses"] as const} onChange={setRes} /></>}
         bodyClass="overflow-auto max-h-[360px]"
       >
         {trades.length === 0 ? (
-          <Empty title="No closed trades">When you close a simulated position, the full record appears here: why it was opened, costs, and why it was closed.</Empty>
+          <Empty title="No closed trades">When you close a position, the full record appears here: why it was opened, costs, and why it was closed.</Empty>
         ) : (
           <table className="tbl">
             <thead><tr><th>Closed</th><th>Symbol</th><th>Strategy</th><th className="text-right">Entry → Exit</th><th className="text-right">Gross</th><th className="text-right">Costs</th><th className="text-right">Net</th><th>Exit reason</th></tr></thead>

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.quantai.phase7-1500</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@REPO@/scripts/launchd/worker-1500</string>
+        <string>@START@</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>@REPO@</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>StandardOutPath</key>
+    <string>@REPO@/data/paper/phase7-1500/logs/phase7-launchd.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>@REPO@/data/paper/phase7-1500/logs/phase7-launchd.err.log</string>
+</dict>
+</plist>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -12,7 +13,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from quant_ai.api.breakout import router as breakout_router
+from quant_ai.api.coin_charts import router as coin_charts_router
+from quant_ai.api.flow import router as flow_router
 from quant_ai.api.integrations import router as integrations_router
+from quant_ai.api.lab import router as lab_router
+from quant_ai.api.live import router as live_router
+from quant_ai.api.orderflow import router as orderflow_router
 from quant_ai.api.phase7 import router as phase7_router
 from quant_ai.api.phase7_trades import router as phase7_trades_router
 from quant_ai.api.text import explain, explain_all
@@ -24,11 +31,27 @@ REPO = sources.REPO
 DIST = REPO / "frontend" / "dist"
 TF_SECONDS = {"1d": 86400, "1h": 3600, "5m": 300, "1m": 60}
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}
+PHONE_FILE = REPO / "data" / "vigia" / "celular.json"  # {"host": "..."}; without it no other device gets in
 
 app = FastAPI(title="Quant AI local API", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(phase7_router)
 app.include_router(phase7_trades_router)
 app.include_router(integrations_router)
+app.include_router(coin_charts_router)
+app.include_router(live_router)
+app.include_router(lab_router)
+app.include_router(flow_router)
+app.include_router(breakout_router)
+app.include_router(orderflow_router)
+
+
+def phone_host() -> str | None:
+    """Private name the phone uses, through the tunnel on this Mac. Missing or broken file means nobody."""
+    try:
+        host = json.loads(PHONE_FILE.read_text()).get("host")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return host.lower() if isinstance(host, str) and host else None
 
 
 @app.middleware("http")
@@ -39,7 +62,11 @@ async def local_only(request: Request, call_next):
         if not (request.headers.get("host") or "").startswith("[")
         else "[::1]"
     )
-    if host not in LOCAL_HOSTS:
+    reading = request.method in ("GET", "HEAD")
+    if host not in LOCAL_HOSTS and host.lower() == phone_host():
+        if not reading:
+            return JSONResponse({"detail": "Desde el celular solo se puede mirar."}, status_code=403)
+    elif host not in LOCAL_HOSTS:
         return JSONResponse({"detail": "local access only"}, status_code=403)
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-quant-local") != "1":
         return JSONResponse({"detail": "missing local header"}, status_code=403)
@@ -451,6 +478,12 @@ def _series(d: dict | None) -> list[list]:
 
 @app.get("/api/research/account")
 def research_account(window: str = "final_test"):
+    # The run file is large (seconds of parsing and gigabytes of memory) and changes only when a study is rerun.
+    newest = max((r["mtime"] for r in sources.list_runs(data_dir())), default=0)
+    return cached(f"account:{data_dir()}:{window}:{newest}", 86_400, lambda: _research_account(window))
+
+
+def _research_account(window: str):
     run, res = run_by("account")
     if not res:
         return {"available": False}

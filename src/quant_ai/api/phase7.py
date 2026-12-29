@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
 from quant_ai.dashboard.sources import data_dir
-from quant_ai.phase7.engine import SYMBOLS
+from quant_ai.phase7.profiles import CRYPTO, CRYPTO_MULTI, MULTI_ROOT
 from quant_ai.phase7.quotes import summary
 
 router = APIRouter(prefix="/api/phase7")
@@ -17,7 +17,11 @@ router = APIRouter(prefix="/api/phase7")
 
 def _root():
     configured = os.environ.get("QUANT_AI_PHASE7_ROOT")
-    return Path(configured) if configured else data_dir() / "paper" / "phase7"
+    if configured:
+        return Path(configured)
+    paper = data_dir() / "paper"
+    multi = paper / MULTI_ROOT.name
+    return multi if (multi / "state.json").is_file() else paper / "phase7"
 
 
 def _read(path):
@@ -107,7 +111,18 @@ def benchmarks():
 
 @router.get("/quotes")
 def quote_comparison():
-    rows = summary(data_dir() / "quotes", SYMBOLS, datetime.now(UTC))
+    root = _root()
+    multi = root.name == MULTI_ROOT.name
+    if not multi and root.resolve() != (data_dir() / "paper/phase7").resolve():
+        state, _ = _read(root / "state.json")
+        multi = (state or {}).get("market") == CRYPTO_MULTI.name
+    if multi:
+        schedule, _ = _read(root / "schedule.json")
+        directory = Path(schedule["quote_dir"]) if schedule and "quote_dir" in schedule else root / "quotes"
+        symbols = CRYPTO_MULTI.symbols
+    else:
+        directory, symbols = data_dir() / "quotes", CRYPTO.symbols
+    rows = summary(directory, symbols, datetime.now(UTC))
     return {"available": bool(rows), "quotes": rows}
 
 

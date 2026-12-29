@@ -88,9 +88,9 @@ def utc(value):
     return stamp.tz_convert("UTC")
 
 
-def load_markets(feed: Path, at):
+def load_markets(feed: Path, at, profile=CRYPTO):
     sources = []
-    for symbol, asset in CRYPTO.universe:
+    for symbol, asset in profile.universe:
         bars = pd.read_parquet(feed / f"{symbol.replace('/', '-')}.parquet", columns=BAR_COLUMNS)
         if not isinstance(bars.ts.dtype, pd.DatetimeTZDtype) or str(bars.ts.dt.tz) != "UTC":
             raise ValueError(f"{symbol} feed needs UTC bar starts")
@@ -238,6 +238,10 @@ def _portfolio(
             symbol: (cost := profile.asset_costs(symbol)).half_spread_bps + cost.slippage_bps
             for symbol in profile.symbols
         }
+    elif not profile.live_quotes:
+        cost = profile.costs.crypto
+        book["cost_bps_per_side"] = cost.half_spread_bps + cost.slippage_bps + cost.fee_bps
+        book["fixed_commission_usd_per_side"] = cost.commission_usd
     if variant.strategy is None:
         book["rejections"] = {"no_qualifying_validation_evidence": 1}
         if not profile.session_based:
@@ -250,7 +254,14 @@ def _portfolio(
         book.update(rejections={}, halted=False, pending_symbols=[])
         return book
     strategy = variant.strategy
-    risk = RiskEngine(None, config=RISK_CONFIG, costs=profile.costs, mode=TradingMode.PAPER)
+    risk = RiskEngine(
+        None,
+        config=RISK_CONFIG,
+        costs=profile.costs,
+        mode=TradingMode.PAPER,
+        net_gain_over_loss=profile.net_gain_over_loss,
+        spread_reference_bps=profile.spread_reference_bps,
+    )
     result = run_backtest(
         market_data,
         strategy,
@@ -270,7 +281,7 @@ def _portfolio(
         },
         exit_policy=TrailingATR() if variant.trailing else None,
         label=HISTORICAL,
-        execution_quotes=execution_quotes,
+        execution_quotes=execution_quotes if profile.live_quotes else {},
     )
     if result.rejections.get("risk_journal_unavailable") or (not profile.session_based and not result.ledger):
         raise ValueError("risk journal or completed portfolio ledger unavailable")
@@ -284,7 +295,7 @@ def _configuration(start, policies, simulations, profile=CRYPTO):
         "cost_version": profile.cost_version,
         "start": start.isoformat(),
         "symbols": profile.symbols,
-        "capitals": CAPITALS,
+        "capitals": CAPITALS if profile.capitals is None else profile.capitals,
         "hold": HOLD,
         "position_fraction": POSITION_FRACTION,
         "assumed_experimental_edge_bps": ASSUMED_EDGE_BPS,
@@ -297,11 +308,23 @@ def _configuration(start, policies, simulations, profile=CRYPTO):
     }
     if profile.session_based:
         ids.update(market=profile.name, fractional=profile.fractional, universe=profile.universe)
+    if profile.catch_up:
+        ids.update(market=profile.name, duration_hours=profile.duration // HOUR, catch_up=True)
+    if profile.capitals is not None or not profile.live_quotes or profile.net_gain_over_loss:
+        ids.update(
+            market=profile.name,
+            duration_ns=profile.duration.value,
+            catch_up=profile.catch_up,
+            live_quotes=profile.live_quotes,
+            net_gain_over_loss=profile.net_gain_over_loss,
+            spread_reference_bps=profile.spread_reference_bps,
+            flags=profile.flags,
+        )
     return hashlib.sha256(_json(ids).encode()).hexdigest()
 
 
-def _check_markets(markets, start, at, warmup):
-    if tuple(market.symbol for market in markets) != SYMBOLS:
+def _check_markets(markets, start, at, warmup, profile=CRYPTO):
+    if tuple(market.symbol for market in markets) != profile.symbols:
         raise ValueError("shared market universe differs from policy")
     first = start - warmup * HOUR
     required = pd.date_range(first, at - HOUR, freq="h")
@@ -328,28 +351,44 @@ def tick(
     quote_dir=None,
     journal_dir=None,
     anchors_dir=None,
+    profile=CRYPTO,
+    slot=None,
 ):
     """Advance exactly one completed tick and commit all portfolios together."""
     start, observed = utc(start), utc(observed)
-    at = observed.floor("h")
+    at = observed.floor("h") if slot is None else utc(slot)
+    if slot is not None and (not profile.catch_up or at != at.floor("h") or at > observed):
+        raise ValueError("paper tick requires a completed hour")
     try:
         journal = Journal(root, journal_dir, anchors_dir)
         with journal.locked(write=True) as (stream, records):
             journal.check_anchors(records)
             state = _commit_tick(
-                root, markets, start, observed, at, switch, simulated, quote_dir, journal, stream, records
+                root,
+                markets,
+                start,
+                observed,
+                at,
+                switch,
+                simulated,
+                quote_dir,
+                journal,
+                stream,
+                records,
+                profile,
             )
             for book in state["portfolios"]:
                 write_json(root / "portfolios" / f"{book['account_id']}.json", book)
             write_json(
                 root / "health.json",
                 {
-                    "status": "complete" if at == start + DURATION else "healthy",
+                    "status": "complete" if at == start + profile.duration else "healthy",
                     "heartbeat": observed.isoformat(),
                     "as_of": at.isoformat(),
                     "portfolio_count": len(state["portfolios"]),
                     "simulated_clock": simulated,
-                },
+                }
+                | ({"late_hours": len(state["late_hours"])} if profile.catch_up else {}),
             )
             return state
     except Exception as exc:
@@ -373,13 +412,16 @@ def _finish_checkpoint(journal, stream, records, state, state_path):
         write_json(state_path, state)
 
 
-def _commit_tick(root, markets, start, observed, at, switch, simulated, quote_dir, journal, stream, records):
+def _commit_tick(
+    root, markets, start, observed, at, switch, simulated, quote_dir, journal, stream, records, profile=CRYPTO
+):
     if switch() != "clear":
         raise ValueError("paper kill switch engaged or unavailable")
-    if start != start.floor("h") or at <= start or at > start + DURATION:
-        raise ValueError("outside configured seven-day paper window")
+    if start != start.floor("h") or at <= start or at > start + profile.duration:
+        window = "28-day" if profile.catch_up else "seven-day"
+        raise ValueError(f"outside configured {window} paper window")
     policies = tuple(variants())
-    key = _configuration(start, policies, simulated)
+    key = _configuration(start, policies, simulated, profile)
     state_path = root / "state.json"
     prior = json.loads(state_path.read_bytes()) if state_path.exists() else None
     last = utc(prior["as_of"]) if prior else start
@@ -391,15 +433,20 @@ def _commit_tick(root, markets, start, observed, at, switch, simulated, quote_di
         _finish_checkpoint(journal, stream, records, prior, state_path)
     elif records:
         raise ValueError("journal already contains records without a paper checkpoint")
-    if at > last and not simulated and observed - at > MAX_FEED_DELAY:
+    late = not simulated and observed - at > MAX_FEED_DELAY
+    if at > last and late and not profile.catch_up:
         raise ValueError("completed bar exceeded the allowed arrival delay")
     if at not in {last, last + HOUR}:
         raise ValueError("paper clock skipped a tick")
-    _check_markets(markets, start, at, warmup_bars(policies))
+    _check_markets(markets, start, at, warmup_bars(policies), profile)
     if prior and at == last:
         return prior
 
-    latest = event_quotes(quote_dir, SYMBOLS, (last, at))
+    latest = (
+        event_quotes(None if late else quote_dir, profile.symbols, (last, at))
+        if profile.live_quotes
+        else {last.isoformat(): {}, at.isoformat(): {}}
+    )
     current_quotes = [
         {"at": when.isoformat(), "phase": phase, "quotes": latest[when.isoformat()]}
         for when, phase in ((last, "open"), (at, "close"))
@@ -414,9 +461,9 @@ def _commit_tick(root, markets, start, observed, at, switch, simulated, quote_di
     }
     results = {}
     books = [
-        _portfolio(markets, v, capital, start, at, execution_quotes, simulated, results)
+        _portfolio(markets, v, capital, start, at, execution_quotes, simulated, results, profile)
         for v in policies
-        for capital in CAPITALS
+        for capital in (CAPITALS if profile.capitals is None else profile.capitals)
     ]
     previous_books = {book["account_id"]: book for book in prior["portfolios"]} if prior else {}
     events = list(audit.observations(markets, current_quotes, key, observed.isoformat(), first=not prior))
@@ -438,15 +485,15 @@ def _commit_tick(root, markets, start, observed, at, switch, simulated, quote_di
                 start.isoformat(),
                 last.isoformat(),
                 at.isoformat(),
-                COSTS.crypto,
-                COST_VERSION,
-                FEE_FLAG,
+                profile.costs.crypto,
+                profile.cost_version,
+                profile.flags[0],
             )
         )
     journal.validate_new(records, events)
     state = {
         "version": CONFIG_VERSION,
-        "cost_version": COST_VERSION,
+        "cost_version": profile.cost_version,
         "configuration": key,
         "start": start.isoformat(),
         "as_of": at.isoformat(),
@@ -456,6 +503,9 @@ def _commit_tick(root, markets, start, observed, at, switch, simulated, quote_di
         "quote_inputs": quote_inputs,
         "journal": {"base": journal.head(records), "events": events, "pending": True},
     }
+    if profile.catch_up:
+        state["market"] = profile.name
+        state["late_hours"] = (prior["late_hours"] if prior else []) + ([at.isoformat()] if late else [])
     if switch() != "clear":
         raise ValueError("paper kill switch changed before commit")
     write_json(state_path, state)

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.quantai.cryptotrigger</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@REPO@/.venv/bin/python</string>
+        <string>@REPO@/scripts/paper_trigger.py</string>
+        <string>watch</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>@REPO@</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Stays open, asleep between checks. Restarts after a failure, not after it completes. -->
+    <key>KeepAlive</key>
+    <dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+    <key>Nice</key>
+    <integer>20</integer>
+    <key>StandardOutPath</key>
+    <string>@REPO@/data/paper/crypto-trigger/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>@REPO@/data/paper/crypto-trigger/launchd.log</string>
+</dict>
+</plist>

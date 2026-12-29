@@ -19,19 +19,30 @@ from quant_ai.data.store import MarketStore
 from quant_ai.phase7 import engine, equity_feed, equity_operations, feed, operations
 from quant_ai.phase7.journal import DEFAULT_ROOT as OFFICIAL
 from quant_ai.phase7.journal import Journal, digest
-from quant_ai.phase7.profiles import equity_paths
+from quant_ai.phase7.profiles import (
+    CATCH_UP_PATHS,
+    CRYPTO,
+    CRYPTO_1500,
+    CRYPTO_MULTI,
+    equity_paths,
+    multi_paths,
+)
 from quant_ai.phase7.quotes import QUOTE_DIR, CoinbaseQuotes, CollectorRate, collect
 from quant_ai.phase7.reconcile import reconcile
 from quant_ai.phase7.robinhood import Robinhood
 from quant_ai.research.coinbase_account import _spy_path
 from quant_ai.research.snapshot import verify_snapshot
 
+CRYPTO_PROFILES = {profile.name: profile for profile in (CRYPTO, CRYPTO_MULTI, CRYPTO_1500)}
 
-def _report(root, feed, spy_snapshot):
+
+def _report(root, feed, spy_snapshot, profile=CRYPTO):
     checkpoint = (root / "state.json").read_bytes()
     state = json.loads(checkpoint)
     start, end = engine.utc(state["start"]), engine.utc(state["as_of"])
-    markets = engine.load_markets(feed, end)
+    if profile.catch_up and state.get("market") != profile.name:
+        raise ValueError(f"report requires a {profile.name} checkpoint")
+    markets = engine.load_markets(feed, end, profile)
     if engine._prefix_id(markets, end) != state["input_sha256"]:
         raise ValueError("report feed differs from committed paper data")
     if verify_snapshot(spy_snapshot)["venue"] != "yahoo":
@@ -55,9 +66,12 @@ def _report(root, feed, spy_snapshot):
             benchmarks[f"{market.symbol}_buy_and_hold"] = {"net_return": spot[market.symbol]}
     if len(spot) == len(markets):
         benchmarks["equal_weight_buy_and_hold"] = {"net_return": sum(spot.values()) / len(spot)}
-    return _report_summary(state, checkpoint, benchmarks) | {
+    report = _report_summary(state, checkpoint, benchmarks) | {
         "benchmark_method": "SPY reinvests Yahoo daily dividends; crypto uses hourly closes, price-only",
     }
+    if profile.catch_up:
+        report.update(market=profile.name, late_hours=len(state["late_hours"]))
+    return report
 
 
 def _equity_report(root, directory):
@@ -137,19 +151,21 @@ def _report_summary(state, checkpoint, benchmarks):
     }
 
 
-def _rehearse(args):
+def _rehearse(args, profile=CRYPTO):
     start = engine.utc(args.start)
     if start != start.floor("h"):
         raise ValueError("paper start must align to a UTC hour")
     if args.root.resolve().is_relative_to(OFFICIAL.resolve()):
         raise ValueError("dry-run needs a separate root outside the official experiment")
+    if profile.catch_up and args.root.resolve().is_relative_to(CATCH_UP_PATHS[profile.name][0].resolve()):
+        raise ValueError(f"dry-run needs a separate root outside the official {profile.name} experiment")
     if not args.as_of:
         raise ValueError("dry-run needs at least one simulated --as-of")
     with operations.worker_lock(args.root):
         for value in args.as_of:
             at = engine.utc(value)
             try:
-                markets = engine.load_markets(args.feed, at)
+                markets = engine.load_markets(args.feed, at, profile)
                 engine.tick(
                     args.root,
                     markets,
@@ -159,6 +175,7 @@ def _rehearse(args):
                     simulated=True,
                     journal_dir=args.journal_dir,
                     anchors_dir=args.anchors_dir,
+                    profile=profile,
                 )
             except Exception as exc:
                 engine.write_json(
@@ -173,13 +190,13 @@ def _rehearse(args):
                 raise
 
 
-def _run(args):
+def _run(args, profile=CRYPTO):
     if args.dry_run:
         if args.market == "equity":
             raise ValueError("equity uses the session scheduler")
         if args.start is None:
             raise ValueError("dry-run requires --start")
-        _rehearse(args)
+        _rehearse(args, profile)
         return
     if args.as_of:
         raise ValueError("--as-of requires --dry-run")
@@ -193,13 +210,19 @@ def _run(args):
         if args.market == "equity":
             equity_operations.run(args, stop=stop)
         else:
-            operations.run(args, stop=stop)
+            operations.run(args, stop=stop, profile=profile)
     finally:
         signal.signal(signal.SIGTERM, previous)
 
 
+def _market_option(parser, *, equity=True):
+    parser.add_argument(
+        "--market", choices=tuple(CRYPTO_PROFILES) + (("equity",) if equity else ()), default="crypto"
+    )
+
+
 def _journal_options(parser):
-    parser.add_argument("--market", choices=("crypto", "equity"), default="crypto")
+    _market_option(parser)
     parser.add_argument("--root", type=Path)
     parser.add_argument("--journal-dir", type=Path)
     parser.add_argument("--anchors-dir", type=Path)
@@ -237,12 +260,13 @@ def main():
     quotes.add_argument("--once", action="store_true")
     quotes.add_argument("--quote-dir", type=Path, default=QUOTE_DIR)
     producer = commands.add_parser("feed")
-    producer.add_argument("--feed", type=Path, required=True)
+    _market_option(producer, equity=False)
+    producer.add_argument("--feed", type=Path)
     equity_producer = commands.add_parser("equity-feed")
     equity_producer.add_argument("--feed", type=Path, required=True)
     readiness = commands.add_parser("readiness")
     _journal_options(readiness)
-    readiness.add_argument("--feed", type=Path, required=True)
+    readiness.add_argument("--feed", type=Path)
     readiness.add_argument("--quote-dir", type=Path)
     readiness.add_argument("--skip-robinhood-probe", action="store_true")
     journal = commands.add_parser("journal")
@@ -255,7 +279,7 @@ def main():
     _journal_options(commands.add_parser("reconcile"))
     for name in ("run", "report"):
         command = commands.add_parser(name)
-        command.add_argument("--feed", type=Path, required=True)
+        command.add_argument("--feed", type=Path)
         if name == "run":
             _journal_options(command)
             command.add_argument("--start")
@@ -271,12 +295,18 @@ def main():
     args = parser.parse_args()
     try:
         market = getattr(args, "market", None)
+        profile = CRYPTO_PROFILES.get(market, CRYPTO)
+        if hasattr(args, "feed") and args.feed is None and not profile.catch_up:
+            parser.error("the following arguments are required: --feed")
         if market == "equity":
             equity_paths(args)
             if getattr(args, "quote_dir", None) is not None:
                 raise ValueError("equity uses the assumed cost model")
-        elif market == "crypto":
-            args.root = args.root or OFFICIAL
+        elif market in CRYPTO_PROFILES:
+            if profile.catch_up:
+                multi_paths(args, profile)
+            elif hasattr(args, "root"):
+                args.root = args.root or OFFICIAL
             if getattr(args, "whole_shares", False):
                 raise ValueError("--whole-shares applies to equity only")
         if args.command in {"journal", "reconcile"}:
@@ -293,13 +323,17 @@ def main():
                         break
                     time.sleep(max(0, operations.POLL_SECONDS - (time.monotonic() - began)))
         elif args.command == "feed":
-            print(engine._json(feed.refresh(args.feed)))
+            result = feed.refresh(args.feed, profile=profile) if profile.catch_up else feed.refresh(args.feed)
+            print(engine._json(result))
         elif args.command == "equity-feed":
             print(engine._json(equity_feed.refresh(args.feed)))
         elif args.command == "readiness":
             try:
-                checker = equity_operations.readiness if market == "equity" else operations.readiness
-                result = checker(args)
+                result = (
+                    equity_operations.readiness(args)
+                    if market == "equity"
+                    else operations.readiness(args, profile=profile)
+                )
             except (OSError, ValueError) as exc:
                 result = {"ready": False, "checks": {"settings": {"status": "fail", "details": str(exc)}}}
             print(engine._json(result))
@@ -311,12 +345,12 @@ def main():
             else:
                 if args.spy_snapshot is None:
                     raise ValueError("crypto report requires --spy-snapshot")
-                report = _report(args.root, args.feed, args.spy_snapshot)
+                report = _report(args.root, args.feed, args.spy_snapshot, profile)
             if args.save:
                 engine.write_json(args.root / "report.json", report)
             print(engine._json(report))
         else:
-            _run(args)
+            _run(args, profile)
     except KeyboardInterrupt:
         parser.exit(130)
     except (OSError, ProviderError, ValueError, ArithmeticError) as exc:

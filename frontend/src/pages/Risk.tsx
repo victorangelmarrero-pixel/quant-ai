@@ -45,9 +45,8 @@ export default function Risk() {
         <Seg value={profile} options={PROFILES} onChange={setProfile} />
       </div>
 
-      <div className="grid grid-cols-4 gap-3">
+      <div className="grid grid-cols-3 gap-3">
         <Tile title="Kill switch" value={ks.state === "ENGAGED" ? "Engaged" : ks.state === "clear" ? "Clear" : "Unavailable"} color={ks.state === "ENGAGED" ? "red" : ks.state === "clear" ? "green" : "gray"} sub={ks.state === "unavailable" ? ks.detail : "Blocks all new risk when engaged. Reset only from the CLI with a confirmation token."} />
-        <Tile title="Live trading" value="Disabled" color="red" sub="No broker connected. Requires verified negative-balance protection and your written approval." />
         <Tile title="Paper exposure" value={acct ? pct(acct.mark.exposure_pct, 1, false) : NA} color="gray" sub={acct ? `${acct.positions.length} open · ${money(acct.mark.cash)} cash · 1x only, no liquidation risk` : "No paper account"} />
         <Tile title="Latest research verdict" value={r ? "No edge proven" : NA} color={r ? "amber" : "gray"} sub={r ? r.claim : "No research run available"} />
       </div>

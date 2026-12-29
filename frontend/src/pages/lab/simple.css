@@ -1,0 +1,31 @@
+/* The short Strategy Lab. Everything else comes from the live dashboard's own styles. */
+.simple .mark, .simple .back { color: var(--ink); text-decoration: none; }
+.simple .back { padding: 8px 14px; border-radius: 999px; white-space: nowrap; }
+.simple .back:hover { background: var(--tint); }
+.simple .strategies { display: grid; gap: 8px; }
+.simple .strategy { width: 100%; display: grid; grid-template-columns: minmax(230px, 1.1fr) 130px 130px minmax(0, 2fr); align-items: center; gap: 8px 20px; padding: 14px 16px; border-radius: 18px; background: var(--tint); border: 1px solid transparent; text-align: left; }
+.simple .strategy:hover { background: var(--on); }
+.simple .strategy[aria-pressed="true"] { border-color: rgb(255 255 255 / 0.45); }
+.simple .strategy .who { display: grid; gap: 2px; }
+.simple .strategy .who b { font-size: 17px; font-weight: 650; }
+.simple .strategy .fig { font-size: 19px; font-weight: 650; }
+.simple .strategy small { display: block; color: var(--faint); font-size: 13px; }
+.simple .verdict { font-size: 14px; color: var(--loss); }
+.simple .verdict[data-ok="true"] { color: var(--gain); }
+.simple .glass > header { align-items: center; }
+.simple .scale { display: flex; align-items: center; justify-content: center; gap: 12px; font-size: 14px; color: var(--soft); }
+.simple .scale i { width: min(240px, 45%); height: 8px; border-radius: 8px; background: linear-gradient(90deg, #6b3fd6, #3b6fe0 25%, #5a5a60 50%, #e8871e 75%, #ffd84a); }
+.simple .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 24px; }
+.simple .three dt { color: var(--faint); font-size: 14px; }
+.simple .three dd { font-size: 24px; font-weight: 650; letter-spacing: -0.015em; }
+@media (max-width: 760px) {
+  .simple .strategy { grid-template-columns: 1fr 1fr; }
+  .simple .strategy > :is(.who, .soft) { grid-column: 1 / -1; }
+  .simple .three { grid-template-columns: minmax(0, 1fr); }
+  .simple > main { padding-inline: 12px; }
+  .simple .bar { width: calc(100% - 24px); padding-left: 12px; }
+  .simple .tests button { padding: 0 10px; font-size: 14px; }
+  .simple .mark { font-size: 0; gap: 0; margin: 0; }
+  .simple .back { font-size: 0; padding: 8px 10px; margin-left: auto; }
+  .simple .back::after { content: "Volver"; font-size: 14px; }
+}

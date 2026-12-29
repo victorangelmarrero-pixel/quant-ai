@@ -1,0 +1,70 @@
+# Names for the "En vivo" dashboard. A paper run needs no entry here: every data/paper/<folder> with a
+# schedule.json or state.json appears by itself. Tests are listed in this order; the rest follow by folder name.
+# "first" puts a test before the others. "summary" is the plain sentence under its name.
+# "hidden" keeps a finished test off the screen. Its files stay and it still counts as a tried idea.
+# "stopped" marks a run that a person stopped, because its own files still say healthy. It is ignored if the run
+# gives any sign of life after that time.
+
+# The simulated-history calendar hides every trade closed on or after this UTC date. That period is reserved for
+# a one-time comparison (docs/shadow_log_algorithm_preregistration.md). Without a valid date it shows nothing.
+history_visible_until = 2024-07-01
+
+[[test]]
+id = "crypto-calm-breakout"
+first = true
+name = "Calma y ruptura"
+summary = "Espera a que una moneda se quede quieta y la compra cuando rompe hacia arriba."
+description = "Compra $1,500 de una de 7 monedas cuando se cumplen tres cosas: estuvo en calma en las últimas 24 horas, el precio pasa su máximo de 3 días y está por encima de su promedio de 50 días. Vende si toca su stop o a los 7 días. Cuenta de prueba de $10,000 durante 180 días. Cobra el costo de Binance.US."
+
+[[test]]
+id = "crypto-trend-week"
+first = true
+name = "Promedio de 200 días"
+summary = "Compra monedas que vienen subiendo, solo si están por encima de su precio promedio de 200 días."
+description = "Compra $1,500 cuando una de 7 monedas da señal de tendencia y está por encima de su promedio de 200 días. Vende si toca su stop o a los 7 días. Cuenta de prueba de $10,000 durante 180 días. Cobra el costo de Binance.US."
+
+[[test]]
+id = "phase7-multi"
+name = "Prueba de 28 días"
+description = "13 versiones del bot con 8 monedas y cinco tamaños de cuenta. Cobra el costo de operar en Robinhood."
+
+[[test]]
+id = "phase7-1500"
+name = "Prueba de $1,500"
+description = "Las mismas reglas con cuentas de $10,000 y hasta $1,500 por operación. Cobra el costo de Binance.US."
+
+[[test]]
+id = "btc-trend200"
+hidden = true
+name = "Promedio de 200 días, solo Bitcoin"
+description = "Compra $1,500 de Bitcoin cuando cierra el día por encima de su promedio de 200 días y vende cuando baja de él. Una cuenta sin stop y otra con stop de 15%. Cobra el costo de Binance.US. Se detuvo porque la prueba con 7 monedas la reemplaza. No hizo operaciones y no se evaluó, así que no cuenta como aprobada ni como fallida."
+stopped = 2026-12-24T19:01:00-04:00
+
+# Calculated once a week somewhere else. The result is copied to data/weekly/<id>/resultado.json.
+[[weekly]]
+id = "nasdaq-ruido"
+first = true
+name = "Zona de ruido"
+summary = "Opera el Nasdaq cuando el precio se sale de su movimiento normal del día, y cierra ese mismo día."
+description = "Compra o vende en corto $1,500 de QQQ cuando el precio se mueve más de lo normal, y cierra el mismo día. Mide precios nuevos del 28 de diciembre al 25 de junio."
+start = 2026-12-28
+end = 2027-06-25
+stake_usd = 1500
+
+[[study]]
+id = "shadow-log"
+name = "Shadow log"
+description = "Repasa el historial hasta junio de 2024 y anota cada señal de compra: si se operó o se descartó, y por qué. Sirve para buscar mejoras al algoritmo."
+path = "data/reports/shadow-log/design"
+
+[[test]]
+id = "phase7-equity"
+hidden = true
+name = "Acciones y ETF"
+description = "Prueba de 7 días con 9 acciones y fondos. Terminó sin hacer operaciones."
+
+[[test]]
+id = "phase7"
+hidden = true
+name = "Primera prueba"
+description = "Dos monedas, 7 días. Coinbase cambió un precio que la prueba ya había guardado, y ella se detuvo para no decidir con datos dudosos."

@@ -99,7 +99,7 @@ function TradeLegDetail({ title, leg, zone }: { title: string; leg: TradeLeg; zo
       <h3 className="font-semibold mb-2">{title}</h3>
       <dl className="grid grid-cols-2 xl:grid-cols-3 gap-2">
         {([
-          ["Simulated time", tradeTime(fill.fill_ts, zone)], ["Execution price", price(fill.simulated_price)],
+          ["Time", tradeTime(fill.fill_ts, zone)], ["Execution price", price(fill.simulated_price)],
           ["Observed price", price(fill.observed_price)], ["Signal time", tradeTime(fill.signal_ts, zone)],
           ["Submitted time", tradeTime(fill.submit_ts, zone)], ["Reason", fill.reason.replaceAll("_", " ")],
           ["Quantity", num(fill.quantity, 8)], ["Allocated capital", money(fill.capital_allocated_usd)],
@@ -272,7 +272,7 @@ export default function TradeTracker() {
           <>
             {data.available && contexts.filter((source) => filters.source ? source === filters.source : source === "forward" || data.summaries[source].count > 0)
               .map((source) => <SourceSummary key={source} source={source} totals={data.summaries[source]} />)}
-            <Panel title="Simulated trades" right={<span>{data.total} matching · {zone === "UTC" ? "UTC" : "Puerto Rico"}</span>}>
+            <Panel title="Trades" right={<span>{data.total} matching · {zone === "UTC" ? "UTC" : "Puerto Rico"}</span>}>
               {!data.items.length ? (
                 <Empty title={!data.available ? "Phase 7 journal unavailable" : "No trades match"}>
                   {data.available ? "Adjust the filters to see more trades." : "Records appear after a journal is available."}

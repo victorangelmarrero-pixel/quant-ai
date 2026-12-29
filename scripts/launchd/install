@@ -2,30 +2,43 @@
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd -P)"
 label=com.quantai.phase7
+paper_root=data/paper/phase7
+log_dir=data/logs
+if [[ "${1:-}" == --multi ]]; then
+  shift
+  label=com.quantai.phase7multi
+  paper_root=data/paper/phase7-multi
+  log_dir="$paper_root/logs"
+elif [[ "${1:-}" == --1500 ]]; then
+  shift
+  label=com.quantai.phase7-1500
+  paper_root=data/paper/phase7-1500
+  log_dir="$paper_root/logs"
+fi
 domain="gui/$(id -u)"
 destination="$HOME/Library/LaunchAgents/$label.plist"
 
 render() {
-  "$repo/.venv/bin/python" - "$repo" "$1" "$2" "${3:-render}" <<'PY'
+  "$repo/.venv/bin/python" - "$repo" "$1" "$2" "${3:-render}" "$label" "$paper_root" <<'PY'
 import json
 import plistlib
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-repo, start, output, action = sys.argv[1:]
+repo, start, output, action, label, paper_root = sys.argv[1:]
 stamp = datetime.strptime(start, "%Y-%m-%dT%H:00:00Z").replace(tzinfo=UTC)
 if stamp.strftime("%Y-%m-%dT%H:00:00Z") != start:
     raise SystemExit("Use UTC format YYYY-MM-DDTHH:00:00Z for START.")
 if action == "install":
-    schedule = Path(repo) / "data/paper/phase7/schedule.json"
+    schedule = Path(repo) / paper_root / "schedule.json"
     if schedule.exists():
         persisted = datetime.fromisoformat(json.loads(schedule.read_bytes())["start"])
         if stamp != persisted:
             raise SystemExit("START differs from the persisted paper schedule.")
     elif stamp <= datetime.now(UTC):
         raise SystemExit("The first paper schedule requires a future START.")
-template = Path(repo) / "scripts/launchd/com.quantai.phase7.plist"
+template = Path(repo) / "scripts/launchd" / f"{label}.plist"
 with template.open("rb") as stream:
     properties = plistlib.load(stream)
 for key in ("WorkingDirectory", "StandardOutPath", "StandardErrorPath"):
@@ -44,7 +57,7 @@ if [[ "${1:-}" == --render && "$#" -eq 3 ]]; then
   exit
 fi
 if [[ "$#" -ne 1 ]]; then
-  echo "Usage: $0 START | $0 --render START OUTPUT" >&2
+  echo "Usage: $0 [--multi|--1500] START | $0 [--multi|--1500] --render START OUTPUT" >&2
   exit 2
 fi
 if [[ -e "$destination" ]] || /bin/launchctl print "$domain/$label" >/dev/null 2>&1; then
@@ -55,6 +68,6 @@ fi
 stage="$(mktemp)"
 trap 'rm -f "$stage"' EXIT
 render "$1" "$stage" install
-mkdir -p "$repo/data/logs" "$(dirname "$destination")"
+mkdir -p "$repo/$log_dir" "$(dirname "$destination")"
 /usr/bin/install -m 600 "$stage" "$destination"
 /bin/launchctl bootstrap "$domain" "$destination"

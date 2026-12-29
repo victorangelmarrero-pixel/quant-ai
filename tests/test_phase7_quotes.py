@@ -139,11 +139,15 @@ def test_errors_are_bounded_and_transport_failures_redacted(credentials, status,
     )
     with pytest.raises(QuoteError) as failure:
         client.best_bid_ask(SYMBOLS)
-    assert len(captured) == (2 if status in {503, None} else 1)
-    if status in {401, 403, 429}:
+    attempts = 2 if status in {401, 503, None} else 1
+    assert len(captured) == attempts
+    if status == 403:
         with pytest.raises(QuoteError, match="access stopped"):
             client.best_bid_ask(SYMBOLS)
-        assert len(captured) == 1
+    elif status in {401, 429}:
+        with pytest.raises(QuoteError, match="cooldown active"):
+            client.best_bid_ask(SYMBOLS)
+    assert len(captured) == attempts
     assert failure.value.__context__ is None
     traceback = failure.value.__traceback__
     frames = []
@@ -278,3 +282,49 @@ def test_quotes_once_prints_only_symbol_bid_and_ask(tmp_path, monkeypatch, capsy
     assert captured.out.splitlines() == ["BTC/USD 99.0 101.0", "ETH/USD 99.0 101.0"]
     assert captured.err == ""
     assert len(list(tmp_path.glob("robinhood-*.jsonl"))) == 1
+
+
+def test_401_retries_with_fresh_signature_and_resets_cooldown(credentials):
+    _, credential = credentials
+    elapsed = 0
+    attempts = []
+    statuses = iter((401, 401, 429, 429, 429, 429, 401, 200, 429))
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def transport(_, headers):
+        attempts.append((headers["x-timestamp"], headers["x-signature"]))
+        return next(statuses), b'{"results": []}'
+
+    rate = RateLimit(clock=lambda: elapsed, sleep=sleep)
+    client = Robinhood(
+        credential=credential,
+        transport=transport,
+        clock=lambda: NOW.timestamp() + elapsed,
+        monotonic=lambda: elapsed,
+        rate=rate,
+        sleep=sleep,
+    )
+
+    def request():
+        return client._request("GET", BEST, [], list)
+
+    for delay in (60, 300, 900, 3600, 3600):
+        with pytest.raises(QuoteError, match=f"cooldown for {delay} seconds"):
+            request()
+        before = len(attempts)
+        sleep(delay - 1)
+        with pytest.raises(QuoteError, match="cooldown active"):
+            request()
+        assert len(attempts) == before
+        sleep(1)
+
+    assert request() == []
+    with pytest.raises(QuoteError, match="cooldown for 60 seconds"):
+        request()
+    for first, retry in ((attempts[0], attempts[1]), (attempts[6], attempts[7])):
+        assert int(retry[0]) - int(first[0]) == 1
+        assert retry[1] != first[1]
+    assert len(rate._attempts) == len(attempts) == 9

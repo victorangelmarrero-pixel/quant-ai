@@ -17,7 +17,7 @@ const C = createContext<Ctx>(null as unknown as Ctx);
 export const useApp = () => useContext(C);
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [mode, setModeState] = useState<Mode>(() => (new URLSearchParams(location.search).get("mode") as Mode) || (localStorage.getItem("qa.mode") as Mode) || "Paper");
+  const [mode, setModeState] = useState<Mode>(() => (new URLSearchParams(location.search).get("mode") as Mode) || (localStorage.getItem("qa.mode") === "Backtest" ? "Backtest" : "Paper"));
   const [symbol, setSymbol] = useState(() => new URLSearchParams(location.search).get("symbol") || localStorage.getItem("qa.symbol") || "SPY");
   const paper = useFetch("/api/paper", 30_000);
   const status = useFetch("/api/status", 30_000);

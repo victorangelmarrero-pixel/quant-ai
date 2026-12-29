@@ -1,6 +1,6 @@
 """Market-specific Phase 7 simulation policy."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import pandas as pd
@@ -13,6 +13,14 @@ EQUITY_ROOT = PROJECT_DATA / "paper/phase7-equity"
 EQUITY_ANCHORS = DEFAULT_ANCHORS.with_name("anchors-equity")
 EQUITY_JOURNAL = "journal-equity"
 EQUITY_DELAY = pd.Timedelta(minutes=20)
+MULTI_ROOT = PROJECT_DATA / "paper/phase7-multi"
+MULTI_FEED = PROJECT_DATA / "paper/phase7-multi-feed"
+CRYPTO_1500_ROOT = PROJECT_DATA / "paper/phase7-1500"
+CRYPTO_1500_FEED = PROJECT_DATA / "paper/phase7-1500-feed"
+CATCH_UP_PATHS = {
+    "crypto-multi": (MULTI_ROOT, MULTI_FEED),
+    "crypto-1500": (CRYPTO_1500_ROOT, CRYPTO_1500_FEED),
+}
 
 
 @dataclass(frozen=True)
@@ -24,6 +32,13 @@ class MarketProfile:
     flags: tuple[str, ...]
     session_based: bool = False
     fractional: bool = True
+    duration: pd.Timedelta = pd.Timedelta(days=7)
+    catch_up: bool = False
+    capitals: tuple[int, ...] | None = None
+    live_quotes: bool = True
+    net_gain_over_loss: bool = False
+    # Abnormal-spread screen reference. None means the modelled spread.
+    spread_reference_bps: float | None = None
 
     @property
     def symbols(self):
@@ -40,6 +55,76 @@ CRYPTO = MarketProfile(
     "robinhood-indicative-spot-v1",
     ("FEE_SCHEDULE_UNVERIFIED",),
 )
+CRYPTO_MULTI = replace(
+    CRYPTO,
+    name="crypto-multi",
+    universe=tuple(
+        (f"{coin}/USD", AssetClass.CRYPTO)
+        for coin in ("BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "LINK", "LTC")
+    ),
+    duration=pd.Timedelta(days=28),
+    catch_up=True,
+)
+# Fee read from the official page on 2026-12-22. Spread and slippage are assumptions.
+EXCHANGE_COST_VERSION = "binance-us-spot-2026-12-22-v1"
+EXCHANGE_COST_UNCONFIRMED = "EXCHANGE_COST_UNCONFIRMED"
+CRYPTO_1500 = replace(
+    CRYPTO_MULTI,
+    name="crypto-1500",
+    # LTC/USD cost about 100 bps round trip for $1,500 in the Binance.US book.
+    universe=tuple(row for row in CRYPTO_MULTI.universe if row[0] != "LTC/USD"),
+    capitals=(10_000,),
+    live_quotes=False,
+    net_gain_over_loss=True,
+    # Same screen as crypto-multi: the proxy comes from noisy hourly ranges, not the venue's book.
+    spread_reference_bps=2 * CRYPTO.costs.crypto.half_spread_bps,
+    costs=CostModel(crypto=AssetCosts(fee_bps=2, half_spread_bps=5, slippage_bps=5)),
+    cost_version=EXCHANGE_COST_VERSION,
+    flags=("SPREAD_SLIPPAGE_ASSUMED",),
+)
+
+
+def multi_paths(args, profile=CRYPTO_MULTI):
+    """Resolve catch-up run defaults before any path is opened for writes."""
+    root, feed = CATCH_UP_PATHS[profile.name]
+    args.root = (getattr(args, "root", None) or root).expanduser().resolve()
+    args.journal_dir = (getattr(args, "journal_dir", None) or args.root / "journal").expanduser().resolve()
+    args.anchors_dir = (getattr(args, "anchors_dir", None) or args.root / "anchors").expanduser().resolve()
+    paths = [args.root, args.journal_dir, args.anchors_dir, args.root / "logs", args.root / "quotes"]
+    if hasattr(args, "feed"):
+        args.feed = (args.feed or feed).expanduser().resolve()
+    if getattr(args, "quote_dir", None) is not None:
+        if not profile.live_quotes:
+            raise ValueError(f"{profile.name} uses the assumed cost model")
+        args.quote_dir = args.quote_dir.expanduser().resolve()
+        paths.append(args.quote_dir)
+    if hasattr(args, "feed"):
+        if any(_overlap(args.feed, path.resolve()) for path in paths):
+            raise ValueError(f"{profile.name} feed must be separate from worker paths")
+        paths.append(args.feed)
+    protected = (
+        DEFAULT_ROOT,
+        EQUITY_ROOT,
+        PROJECT_DATA / "paper/phase7-feed",
+        PROJECT_DATA / "paper/phase7-equity-feed",
+        PROJECT_DATA / "logs",
+        PROJECT_DATA / "quotes",
+        DEFAULT_ANCHORS,
+        EQUITY_ANCHORS,
+    )
+    other_runs = tuple(path for name, pair in CATCH_UP_PATHS.items() if name != profile.name for path in pair)
+    for path in paths:
+        path = path.resolve()
+        if any(_overlap(path, item.expanduser().resolve()) for item in protected):
+            raise ValueError(f"{profile.name} paths must be separate from legacy crypto and equity paths")
+        if any(_overlap(path, item.resolve()) for item in other_runs):
+            raise ValueError(f"{profile.name} paths must be separate from other catch-up runs")
+
+
+def _overlap(left, right):
+    # Default macOS volumes may treat differently cased paths as identical.
+    a, b = (tuple(part.casefold() for part in path.parts) for path in (left, right))
+    return a[: len(b)] == b or b[: len(a)] == a
 
 
 @lru_cache(maxsize=2)

@@ -17,6 +17,7 @@ ESTIMATED = "/api/v1/crypto/marketdata/estimated_price/"
 PAIRS = "/api/v1/crypto/trading/trading_pairs/"
 PATHS = frozenset({BEST, ESTIMATED, PAIRS})
 MAX_RESPONSE = 512_000
+COOLDOWNS = (60, 5 * 60, 15 * 60, 60 * 60)
 
 
 class QuoteError(ValueError):
@@ -78,7 +79,14 @@ _RATE = RateLimit()
 
 class Robinhood:
     def __init__(
-        self, *, credential=_keychain, transport=_https, clock=time.time, sleep=time.sleep, rate=_RATE
+        self,
+        *,
+        credential=_keychain,
+        transport=_https,
+        clock=time.time,
+        sleep=time.sleep,
+        rate=_RATE,
+        monotonic=time.monotonic,
     ):
         self._credential = credential
         self._transport = transport
@@ -86,6 +94,9 @@ class Robinhood:
         self._sleep = sleep
         self._rate = rate
         self._stopped = False
+        self._monotonic = monotonic
+        self._retry_at = 0
+        self._cooldown_level = 0
         self._lock = Lock()
 
     def _attempt(self, target):
@@ -123,29 +134,44 @@ class Robinhood:
         with self._lock:
             if self._stopped:
                 raise QuoteError("Robinhood market-data access stopped")
+            if self._monotonic() < self._retry_at:
+                raise QuoteError("Robinhood market-data cooldown active")
             target = path + "?" + urlencode(params)
-            for attempt in range(2):
+            retried_auth = retried_transient = False
+            for _ in range(3):
                 status, body = self._attempt(target)
                 if status == 200:
                     try:
                         rows = json.loads(body)["results"] if len(body) <= MAX_RESPONSE else None
                         if isinstance(rows, list):
-                            return parse(rows)
+                            result = parse(rows)
+                            self._retry_at = 0
+                            self._cooldown_level = 0
+                            return result
                     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
                         pass
                     finally:
                         body = rows = None
                     raise QuoteError("Robinhood market-data response invalid or incomplete")
                 body = None
-                if status in {429, 401, 403}:
+                if status == 403:
                     self._stopped = True
                     raise QuoteError(f"Robinhood market-data access stopped (HTTP {status})")
+                if status == 401 and not retried_auth:
+                    retried_auth = True
+                    self._sleep(1)
+                    continue
+                if status in {401, 429}:
+                    delay = COOLDOWNS[self._cooldown_level]
+                    self._cooldown_level = min(self._cooldown_level + 1, len(COOLDOWNS) - 1)
+                    self._retry_at = self._monotonic() + delay
+                    raise QuoteError(f"Robinhood market-data cooldown for {delay} seconds (HTTP {status})")
                 if status == "setup_failed":
                     raise QuoteError("Robinhood credentials, signing or rate limiter unavailable")
-                if status not in {None, 500, 502, 503, 504}:
+                if status not in {None, 500, 502, 503, 504} or retried_transient:
                     break
-                if attempt == 0:
-                    self._sleep(1)
+                retried_transient = True
+                self._sleep(1)
         raise QuoteError("Robinhood market-data request failed")
 
     @staticmethod

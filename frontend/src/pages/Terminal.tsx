@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { post } from "../api";
 import CandleChart, { Bar, Indicators, Level, Marker, Ohlc } from "../components/CandleChart";
-import { Chip, Details, Empty, ErrorBox, Freshness, Loading, Panel, Seg, Splitter, Stat, useFetch, useSize } from "../components/ui";
+import { IconSwap, Pop, SearchField } from "../components/motion";
+import { Chip, Details, Empty, ErrorBox, Freshness, Loading, Panel, Seg, Splitter, Stat, useFetch, useInterval, useSize } from "../components/ui";
 import { NA, isNum, money, num, pct, price, shortTime, tone, utcTime } from "../format";
 import { useApp } from "../state";
 import { PHASE7, TradeMarker, TradeMarkers } from "../trades";
@@ -11,6 +12,18 @@ const TF_LABEL: Record<string, string> = { "1m": "1m", "5m": "5m", "1h": "1H", "
 const CLASS_LABEL: Record<string, string> = { equity: "Stocks", etf: "ETFs", crypto: "Crypto", leveraged_etf: "Leveraged" };
 const NO_EXECUTIONS: TradeMarker[] = [];
 const portfolioKey = (row: Pick<TradeMarker, "source" | "portfolio">) => JSON.stringify([row.source, row.portfolio]);
+const QUOTE_MAX_AGE_SECONDS = 60;
+const AST_TIME = new Intl.DateTimeFormat("en-PR", {
+  timeZone: "America/Puerto_Rico",
+  month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+});
+
+type RobinhoodQuote = {
+  symbol: string; bid: number; ask: number; mid: number;
+  received_at: string; spread_bps: number; age_seconds: number; stale: boolean;
+};
+
+type CryptoPaperHealth = { available: boolean; status?: string; as_of?: string; heartbeat?: string; reason?: string };
 
 export default function Terminal() {
   const { mode, symbol, paper, research } = useApp();
@@ -25,6 +38,7 @@ export default function Terminal() {
       <StatsStrip />
       <div className="flex-1 flex min-h-0">
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          {(symbol === "BTC/USD" || symbol === "ETH/USD") && <CryptoMarketStatus symbol={symbol} />}
           <ChartPanel acct={acct} />
           {bottomOpen && <Splitter dir="h" onDrag={(d) => setBottomH((s) => s - d)} />}
           <div style={{ height: bottomOpen ? bottomH : 28 }} className="shrink-0 min-h-0">
@@ -48,6 +62,46 @@ export default function Terminal() {
       </div>
       {research.data && false}
     </div>
+  );
+}
+
+function CryptoMarketStatus({ symbol }: { symbol: string }) {
+  const quotes = useFetch<{ quotes: RobinhoodQuote[] }>(`${PHASE7}/quotes`, 10_000);
+  const health = useFetch<CryptoPaperHealth>(`${PHASE7}/health`, 15_000);
+  const [now, setNow] = useState(Date.now);
+  useInterval(() => setNow(Date.now()), 1000);
+  const quote = quotes.data?.quotes.find((row) => row.symbol === symbol);
+  const receivedAt = quote ? Date.parse(quote.received_at) : NaN;
+  const age = (quote?.age_seconds ?? 0) + Math.max(0, (now - (quotes.updated ?? now)) / 1000);
+  const stale = !!quotes.error || quote?.stale || age > QUOTE_MAX_AGE_SECONDS;
+  const worker = !health.error && health.data?.available ? health.data : null;
+  const checkpoint = worker?.as_of ? Date.parse(worker.as_of) : NaN;
+  const heartbeat = worker?.heartbeat ? Date.parse(worker.heartbeat) : NaN;
+  const heartbeatStale = Number.isFinite(heartbeat) && now - heartbeat > 120_000;
+
+  return (
+    <section aria-label={`${symbol} Robinhood quote and paper engine`} className="shrink-0 border-b border-line bg-panel px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-semibold text-ink">{symbol} · Robinhood spot</span>
+        {quote && Number.isFinite(receivedAt) ? (
+          <>
+            <span className="num text-ink">Mid {money(quote.mid)}</span>
+            <span className="num text-mute">Bid {money(quote.bid)} · Ask {money(quote.ask)}</span>
+            <span className="num text-mute">Spread {pct(quote.spread_bps / 10_000, 2, false)}</span>
+            <Chip color={stale ? "amber" : "green"}>{stale ? "Stale" : "Fresh"} · {Math.floor(age)}s</Chip>
+            <span className="text-mute">Received {AST_TIME.format(receivedAt)} AST</span>
+            {quotes.error && <span className="text-down">Refresh failed</span>}
+          </>
+        ) : <span className="text-mute">{quotes.loading && !quotes.error ? "Loading quote…" : "Quote unavailable"}</span>}
+      </div>
+      <div className="mt-1 flex flex-wrap items-baseline gap-x-2 text-mute">
+        <span>Crypto paper engine</span>
+        <Chip color={worker?.status === "blocked" ? "red" : "gray"}>{worker?.status ?? "Unavailable"}</Chip>
+        {heartbeatStale && <Chip color="amber">Heartbeat stale</Chip>}
+        {Number.isFinite(checkpoint) && <span>Last committed interval {AST_TIME.format(checkpoint)} AST</span>}
+        {worker?.reason && <span>{worker.reason}</span>}
+      </div>
+    </section>
   );
 }
 
@@ -87,11 +141,11 @@ function StatsStrip() {
   if (mode === "Paper" && !m && !paper.loading)
     return (
       <div className="h-[46px] flex items-center gap-3 px-4 border-b border-line bg-panel shrink-0 text-sm text-mute">
-        <span>No simulated account yet.</span>
+        <span>No account yet.</span>
         <button className="btn btn-primary" onClick={async () => (await post("/api/paper/create", { initial: 100 }), paper.reload())}>
           Create $100 paper account
         </button>
-        <span className="text-xs text-dim">Practise with simulated money; nothing here touches a broker.</span>
+        
       </div>
     );
   return (
@@ -109,7 +163,6 @@ function StatsStrip() {
             <span className="mt-0.5">{paper.data.data.note}</span>
           </>
         )}
-        {mode === "Backtest" && <span>Historical simulation · not a forecast</span>}
         {mode === "Live" && <span className="text-down">Live trading disabled</span>}
       </div>
     </div>
@@ -188,18 +241,16 @@ function ChartPanel({ acct }: { acct: any }) {
           <span className="num text-[15px] text-ink font-semibold">{symbol}</span>
           <Seg value={tf} options={TFS} labels={TF_LABEL} onChange={setTf} />
           <div className="relative">
-            <button className="btn" onClick={() => setMenu(!menu)}>
-              Indicators ▾
+            <button className="btn" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+              Indicators <IconSwap icons={["menu", "close"]} show={menu ? "close" : "menu"} />
             </button>
-            {menu && (
-              <div className="absolute z-30 top-8 left-0 w-40 bg-raise border border-line2 shadow-xl py-1" onMouseLeave={() => setMenu(false)}>
+            <Pop open={menu} className="absolute z-30 top-8 left-0 w-40 bg-raise border border-line2 shadow-xl py-1" onMouseLeave={() => setMenu(false)}>
                 {toggles.map(([k, label]) => (
                   <label key={k} className="flex items-center gap-2 px-2.5 py-1 text-sm hover:bg-line cursor-pointer">
                     <input type="checkbox" checked={ind[k]} onChange={() => setInd({ ...ind, [k]: !ind[k] })} /> {label}
                   </label>
                 ))}
-              </div>
-            )}
+            </Pop>
           </div>
         </div>
       }
@@ -287,8 +338,8 @@ function Watchlist({ collapse }: { collapse: () => void }) {
     >
       <div className="h-full flex flex-col min-h-0">
         <div className="p-2 flex gap-2 border-b border-line shrink-0">
-          <input className="input flex-1 min-w-0" placeholder="Filter" value={q} onChange={(e) => setQ(e.target.value)} />
-          <select className="input" value={filter} onChange={(e) => setFilter(e.target.value)}>
+          <SearchField label="Filter" width={130} value={q} onChange={setQ} />
+          <select className="input ml-auto min-w-0" value={filter} onChange={(e) => setFilter(e.target.value)}>
             <option value="all">All</option>
             {classes.map((c) => (
               <option key={c} value={c}>
@@ -345,14 +396,14 @@ function Ticket({ acct }: { acct: any }) {
   if (mode === "Backtest")
     return (
       <Panel className="border-l-0 shrink-0" title="Order ticket">
-        <div className="p-3 text-xs text-mute">Backtest mode is read-only. Switch to Paper to place simulated orders.</div>
+        <div className="p-3 text-xs text-mute">Backtest mode is read-only. Switch to Paper to place orders.</div>
       </Panel>
     );
   if (!acct)
     return (
       <Panel className="border-l-0 shrink-0" title="Order ticket">
         <div className="p-3 text-xs text-mute">
-          Create the simulated account in <b className="text-ink">Portfolio</b> to place paper orders.
+          Create the account in <b className="text-ink">Portfolio</b> to place paper orders.
         </div>
       </Panel>
     );
@@ -360,12 +411,12 @@ function Ticket({ acct }: { acct: any }) {
     if (!px) return setMsg({ ok: false, text: "No reference price available" });
     const r = await post("/api/paper/order", { symbol, side, notional_usd: n, price: px, stop, target, leverage: lev, rationale: "manual order from the terminal ticket" });
     if (r.ok) {
-      setMsg({ ok: true, text: `Filled (simulated): ${symbol} ${money(n)}` });
+      setMsg({ ok: true, text: `Filled: ${symbol} ${money(n)}` });
       paper.reload();
     } else setMsg({ ok: false, text: "Order refused", codes: r.data?.reasons || [] });
   };
   return (
-    <Panel className="border-l-0 shrink-0" title="Order ticket · simulated" right={<Chip color="amber">PAPER</Chip>}>
+    <Panel className="border-l-0 shrink-0" title="Order ticket">
       <div className="p-3 flex flex-col gap-2 text-sm">
         <div className="flex items-center justify-between">
           <span className="num text-ink font-semibold">{symbol}</span>
@@ -412,7 +463,7 @@ function Ticket({ acct }: { acct: any }) {
           <span>Buying power {money(acct.mark.buying_power)}</span>
         </div>
         <button className="btn btn-primary justify-center h-8" disabled={disabled || !(n > 0)} onClick={submit}>
-          {side === "long" ? "Buy" : "Sell short"} {symbol} (simulated)
+          {side === "long" ? "Buy" : "Sell short"} {symbol}
         </button>
         {msg && (
           <div className={`text-xs border px-2 py-1.5 ${msg.ok ? "text-up border-up/40 bg-up/10" : "text-down border-down/40 bg-down/10"}`}>
@@ -424,7 +475,6 @@ function Ticket({ acct }: { acct: any }) {
             ))}
           </div>
         )}
-        <div className="text-[11px] text-dim">No real money moves. Orders are refused on stale data, an engaged kill switch, or insufficient cash.</div>
       </div>
     </Panel>
   );
@@ -468,7 +518,7 @@ function BottomTabs({ acct, open, toggle }: { acct: any; open: boolean; toggle: 
         {tab === "Activity" && <ActivityFeed acct={acct} />}
         {tab !== "Activity" && mode !== "Paper" ? (
           <Empty title={mode === "Live" ? "Live trading is disabled" : "Backtest runs do not export positions or orders"}>
-            {mode === "Live" ? "Nothing to show: no broker is connected." : "Only aggregate results are stored. Switch to Paper to see simulated positions and orders."}
+            {mode === "Live" ? "Nothing to show: no broker is connected." : "Only aggregate results are stored. Switch to Paper to see positions and orders."}
           </Empty>
         ) : (
           <>
@@ -483,7 +533,7 @@ function BottomTabs({ acct, open, toggle }: { acct: any; open: boolean; toggle: 
 }
 
 export function PositionsTable({ acct, reload, mode }: { acct: any; reload: () => void; mode: string }) {
-  if (!acct) return <Empty title="No simulated account">Create one under Portfolio.</Empty>;
+  if (!acct) return <Empty title="No account">Create one under Portfolio.</Empty>;
   if (!acct.positions.length) return <Empty title="No open positions">Holding cash is a valid position. Quant AI never forces a trade.</Empty>;
   return (
     <table className="tbl">
@@ -528,7 +578,7 @@ export function PositionsTable({ acct, reload, mode }: { acct: any; reload: () =
 }
 
 export function OrdersTable({ acct }: { acct: any }) {
-  if (!acct) return <Empty title="No simulated account" />;
+  if (!acct) return <Empty title="No account" />;
   if (!acct.orders.length) return <Empty title="No orders yet">Pending orders appear here. Paper v1 fills market orders immediately.</Empty>;
   return (
     <table className="tbl">
@@ -573,7 +623,7 @@ export function OrdersTable({ acct }: { acct: any }) {
 }
 
 export function TradesTable({ acct }: { acct: any }) {
-  if (!acct || !acct.closed_trades.length) return <Empty title="No closed trades yet">Closed simulated trades, with costs and the recorded reason for each exit, appear here.</Empty>;
+  if (!acct || !acct.closed_trades.length) return <Empty title="No closed trades yet">Closed trades, with costs and the recorded reason for each exit, appear here.</Empty>;
   return (
     <table className="tbl">
       <thead>

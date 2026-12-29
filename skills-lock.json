@@ -1,0 +1,77 @@
+{
+  "skills": {
+    "adding-vela-indicators": {
+      "commit": "bd61707fcd94fe6c8b3b1b71a7eb39e3f9526ec7",
+      "computedHash": "060fda71002c8e6538d4cc1e39de09aac793da09ef0f431007653872f3f8c573",
+      "installMode": "copy",
+      "skillPath": "skills/adding-vela-indicators/SKILL.md",
+      "source": "LuxAlgo/Vela",
+      "sourceType": "github"
+    },
+    "building-vela-charts": {
+      "commit": "bd61707fcd94fe6c8b3b1b71a7eb39e3f9526ec7",
+      "computedHash": "e6b519c5a6aa1df00d4f3a12cbfbcaa570b19789c3feb85719a9a1b0de80f1b2",
+      "installMode": "copy",
+      "skillPath": "skills/building-vela-charts/SKILL.md",
+      "source": "LuxAlgo/Vela",
+      "sourceType": "github"
+    },
+    "extending-vela-with-plugins": {
+      "commit": "bd61707fcd94fe6c8b3b1b71a7eb39e3f9526ec7",
+      "computedHash": "b8c9139bb28768856668fd96e90ffe267eeca6f3d4cc104d57b0ca6eed24efb2",
+      "installMode": "copy",
+      "skillPath": "skills/extending-vela-with-plugins/SKILL.md",
+      "source": "LuxAlgo/Vela",
+      "sourceType": "github"
+    },
+    "theming-vela-ui": {
+      "commit": "bd61707fcd94fe6c8b3b1b71a7eb39e3f9526ec7",
+      "computedHash": "41a36ae186b6a7233b09a8bba8b7163732bee398fa00280e94e8bab6773b35ee",
+      "installMode": "copy",
+      "skillPath": "packages/vela-ui/skills/theming-vela-ui/SKILL.md",
+      "source": "LuxAlgo/Vela",
+      "sourceType": "github"
+    },
+    "upgrading-vela": {
+      "commit": "bd61707fcd94fe6c8b3b1b71a7eb39e3f9526ec7",
+      "computedHash": "c265a9646ba09d008afc517b51ecef7b450d30ea5033d107517f7b16eb08521e",
+      "installMode": "copy",
+      "skillPath": "skills/upgrading-vela/SKILL.md",
+      "source": "LuxAlgo/Vela",
+      "sourceType": "github"
+    },
+    "using-vela-data-providers": {
+      "commit": "bd61707fcd94fe6c8b3b1b71a7eb39e3f9526ec7",
+      "computedHash": "dc7b9e5d22f413b5d3e1f340f48b55208f23fbd732a2f83ad1a31be6dafc2be9",
+      "installMode": "copy",
+      "skillPath": "skills/using-vela-data-providers/SKILL.md",
+      "source": "LuxAlgo/Vela",
+      "sourceType": "github"
+    },
+    "using-vela-drawing-tools": {
+      "commit": "bd61707fcd94fe6c8b3b1b71a7eb39e3f9526ec7",
+      "computedHash": "bfb58ebda4222bdc7861e93a3a22e065e3698318dff76f2324dc16ccaeebf25c",
+      "installMode": "copy",
+      "skillPath": "skills/using-vela-drawing-tools/SKILL.md",
+      "source": "LuxAlgo/Vela",
+      "sourceType": "github"
+    },
+    "using-vela-ui-components": {
+      "commit": "bd61707fcd94fe6c8b3b1b71a7eb39e3f9526ec7",
+      "computedHash": "2507514ed766c5c0324ef638ad76522c44415ab5d0e38373cea3bf6fe7811207",
+      "installMode": "copy",
+      "skillPath": "packages/vela-ui/skills/using-vela-ui-components/SKILL.md",
+      "source": "LuxAlgo/Vela",
+      "sourceType": "github"
+    },
+    "writing-vela-ui-components": {
+      "commit": "bd61707fcd94fe6c8b3b1b71a7eb39e3f9526ec7",
+      "computedHash": "ba6853650c5c5835960dc73a1b078d1b7b6b633a5d4eb4b915ddc73ea85c90b9",
+      "installMode": "copy",
+      "skillPath": "packages/vela-ui/skills/writing-vela-ui-components/SKILL.md",
+      "source": "LuxAlgo/Vela",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

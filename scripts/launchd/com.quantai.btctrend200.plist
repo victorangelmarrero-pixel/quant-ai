@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.quantai.btctrend200</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@REPO@/.venv/bin/python</string>
+        <string>-m</string>
+        <string>quant_ai.phase7.trend200</string>
+        <string>run-if-due</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>@REPO@</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Every hour at minute 15. The program exits at once unless a run is due or failed. -->
+    <key>StartCalendarInterval</key>
+    <dict><key>Minute</key><integer>15</integer></dict>
+    <key>StandardOutPath</key>
+    <string>@REPO@/data/paper/btc-trend200/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>@REPO@/data/paper/btc-trend200/launchd.log</string>
+</dict>
+</plist>

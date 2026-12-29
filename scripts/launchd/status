@@ -1,3 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-exec /bin/launchctl print "gui/$(id -u)/com.quantai.phase7"
+label=com.quantai.phase7
+if [[ "${1:-}" == --multi ]]; then
+  label=com.quantai.phase7multi
+elif [[ "${1:-}" == --1500 ]]; then
+  label=com.quantai.phase7-1500
+fi
+exec /bin/launchctl print "gui/$(id -u)/$label"

@@ -37,11 +37,9 @@ MACRO_FEATURES = {"effr", "cot_net_positioning"}
 DEFAULT_MODEL = MODELS[1]
 JUDGE_MODELS = MODELS[1:]
 CACHE_TTL = timedelta(hours=24)
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 CONFIDENCE = _enum("low", "medium", "high")
 TEXT = {"type": "string", "minLength": 1, "maxLength": 360}
-EVIDENCE = _array({"type": "string", "minLength": 1, "maxLength": 40}, 6)
-ARGUMENT = _object(argument=TEXT, confidence=CONFIDENCE, evidence_keys=EVIDENCE)
 DEBATE_ROLES = {
     "bull": "Make the initial Bull case for retaining the deterministic candidate.",
     "bear": "Make the Bear case for suppressing the candidate. Directly rebut the Bull's argument.",
@@ -144,7 +142,8 @@ def _analyst_stage(role, instruction, data):
 
 def _round_stage(role, symbol, evidence, numeric, analysts, rounds, judge_model):
     instruction = DEBATE_ROLES[role] + " Cite only supplied evidence keys. Keep text brief and factual."
-    schema = ARGUMENT
+    evidence_keys = _array(_enum(*sorted(evidence)), 6)
+    schema = _object(argument=TEXT, confidence=CONFIDENCE, evidence_keys=evidence_keys)
     model = DEFAULT_MODEL
     if role == "judge":
         model = judge_model
@@ -153,7 +152,7 @@ def _round_stage(role, symbol, evidence, numeric, analysts, rounds, judge_model)
             decision=_enum("support", "no_trade"),
             uncertainty=CONFIDENCE,
             disagreement=TEXT,
-            evidence_keys=EVIDENCE,
+            evidence_keys=evidence_keys,
             invalidation={
                 "type": "array",
                 "minItems": int(bool(numeric)),

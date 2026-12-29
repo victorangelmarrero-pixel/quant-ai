@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.quantai.cryptotrendweek</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@REPO@/.venv/bin/python</string>
+        <string>@REPO@/scripts/paper_trend_week.py</string>
+        <string>run-if-due</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>@REPO@</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Minutes 25 and 45, away from the hour change the other paper runs use. Exits at once unless due. -->
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict><key>Minute</key><integer>25</integer></dict>
+        <dict><key>Minute</key><integer>45</integer></dict>
+    </array>
+    <key>Nice</key>
+    <integer>20</integer>
+    <key>StandardOutPath</key>
+    <string>@REPO@/data/paper/crypto-trend-week/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>@REPO@/data/paper/crypto-trend-week/launchd.log</string>
+</dict>
+</plist>

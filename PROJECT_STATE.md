@@ -1,5 +1,19 @@
 # Project state
 
+**Order-flow edge study (2026-12-25): predicts a little, does not pay its costs**. 45 signals on NQ order-by-order data and QQQ quotes, 0 of 1,232 trade versions passed. Code in `src/quant_ai/lab/flow/edge/`, page `#flujo`, no orders sent. See [report](docs/orderflow_edge_informe.md).
+
+**Hyperliquid 4h breakout (2026-12-25): no repeatable edge shown**. Fixed base met its written bar (+$15,998 in 2020-2024, +$3,579 in the single 2024-2025 validation) but lost $879 in the last year; best of 2,938 versions rejected (PBO 0.52). Code in `src/quant_ai/hyper/`, page `#rupturas`, 125 tests. The live paper account is ready and NOT started. See [report](docs/hyper_breakout_informe.md).
+
+**Crypto shorts study (finished 2026-12-23): FAIL**. 0 of 5 long+short versions pass and all 5 shorts-only versions lose, 2015-07 to 2024-06, simulated perpetual, 0.40% round trip plus funding. Out-of-sample window not opened. See [result](docs/shorts_result.md).
+
+**$1,500 paper runs (started 2026-12-22)**. `crypto-1500` (LaunchAgent `com.quantai.phase7-1500`, `data/paper/phase7-1500`, 28 days from 2026-12-22T19:00Z) runs the `crypto-multi` variants on seven coins with $10,000 books, assumed Binance.US costs (24 bps round trip) and a net-gain-over-loss entry gate. `btc-trend200` (LaunchAgent `com.quantai.btctrend200`, `data/paper/btc-trend200`, from 2026-12-23T00:00Z) ran the 200-day BTC rule with and without a 15% stop; STOPPED 2026-12-24 at Victor's request, replaced by the seven-coin `crypto-trend-week` run (no trades, both books $10,000; records kept). Rules: [crypto-1500](docs/crypto_1500_preregistration.md), [trend200](docs/btc_trend200_live_preregistration.md).
+
+**Algorithm shadow log (2026-12-22, first cycle finished: elected version M2 FAILED the single comparison)**. The algorithm decides alone. `scripts/shadow_log.py` logs every taken and discarded signal with its hypothetical result; `scripts/shadow_candidates.py` runs a closed list of new versions. Design data ends 2024-06-30, and the comparison period is opened once. See [preregistration](docs/shadow_log_algorithm_preregistration.md).
+
+**AI shadow experiment (built 2026-12-22, PARKED, never started)**. Parked the same day because Victor chose no AI veto. A forward paper test compares the same crypto trades with and without a Claude veto. It will run only on the server, hourly at minute 12, with AI spending capped at $10 per month. See [preregistration](docs/ai_shadow_preregistration.md).
+
+**Phase 7 crypto-multi run (started 2026-12-22T15:00Z)**. A 28-day paper experiment on eight Robinhood-tradable coins runs hourly as LaunchAgent `com.quantai.phase7multi` in `data/paper/phase7-multi`. It catches up after sleep or outages. The blocked two-coin run is preserved in `data/paper/phase7`. See [Operations](docs/OPERATIONS.md).
+
 **OpenBB data integration**. The data CLI supports optional cached macro and futures datasets through an isolated, free-only bridge. See [OpenBB integration](docs/OPENBB_INTEGRATION.md).
 
 **Phase 7 T4**. The equity/ETF paper worker adds a NYSE session clock, immutable Yahoo batches, 65 isolated books, and a separate audit journal and LaunchAgent renderer. See [Operations](docs/OPERATIONS.md).
@@ -114,3 +128,40 @@ Leverage is now a permanent configurable RESEARCH/SIMULATION requirement (1x-10x
 ## Local intelligence research
 
 - Added a standalone Ollama bull/bear debate with a veto-only adapter, validated local cache and JSONL archive. The paper workers have no debate integration. See [Local intelligence](docs/LOCAL_INTELLIGENCE.md#bullbear-debate).
+
+## 2026-12-22 QQQ study (shares and calls)
+
+- Research only, no execution and no change to the running paper tests. The current algorithm on QQQ, plus long calls on
+  its entries: 0/36 pass. Details and the price-model caveat are in [STRATEGY_REGISTRY.md](STRATEGY_REGISTRY.md) (H-QQQ).
+
+**T4 forward paper (2026-12-22, prepared, not started)**. Rules, program, tests and a launchd template exist
+(`docs/crypto_trend_week_preregistration.md`, `scripts/paper_trend_week.py`). Nothing is installed or running. Starting it
+needs Victor's approval.
+
+**Entry-after-jump and trailing-stop study (2026-12-24)**: 0 of 8 versions passed; no live test changed
+(`docs/entry_exit_preregistration.md`, `scripts/entry_exit_study.py`). T4 was not started at that time.
+**T4 forward paper started 2026-12-24 20:00 UTC, 180 days** (`com.quantai.cryptotrendweek`, `data/paper/crypto-trend-week`), at
+Victor's request. Sizing (10 versions) and exit timing (14 versions) studied the same day: 0 passed, T4 unchanged
+(`docs/position_size_preregistration.md`, `docs/exit_timing_preregistration.md`). An impossible BTC candle (2017-04-15 23:00 UTC,
+open $0.06) is dropped in those two studies only; earlier studies used it.
+
+**Trigger study (2026-12-24)**: acting at once instead of once per hour failed, 0 of 4 rules better (H-TRIGGER). The 5-minute paper
+watcher is prepared, not installed or running; starting it needs Victor's approval. T4's first hour (as of 21:00 UTC) was saved on time.
+
+## Strategy Lab and order-flow engine (2026-12-25)
+
+- `src/quant_ai/lab/` (research only, no execution): ORB, IFVG, failed auction, nine daily families, five optimisers, PBO, Reality Check,
+  deflated Sharpe, walk-forward, Monte Carlo, locked holdout, simulated accounts, order-flow detectors on real NQ depth (3 days).
+- 206,597 distinct configurations, **0 passed**, holdout never opened. No further trade or depth data purchase is recommended.
+- Dashboard page `#lab`. Usage: [STRATEGY_LAB](docs/STRATEGY_LAB.md). Results and limits: [informe](docs/strategy_lab_informe.md).
+
+**2026-12-25 — Strategy Lab simplificado.** Victor pidió dejar solo lo importante. `#lab` es una página con resultados, mapa 3D y Monte Carlo; el
+laboratorio completo sigue en `#lab-completo`, fuera de los menús. Solo interfaz, sin reinicio. Respaldo: `Dashboard-respaldo-local/antes-del-lab-simple`.
+
+**Reboot recovery and alerts (2026-12-25)**: added `com.quantai.dashboard` and `com.quantai.vigia` (`scripts/vigia.py`), see
+[OPERATIONS](docs/OPERATIONS.md#recovery-after-a-reboot-and-alerts). No bot program, rule or data changed. Sudden-kill tests ran on isolated
+copies. A real reboot is still pending and needs Victor.
+
+**2026-12-29: transiciones del dashboard.** Diez transiciones aplicadas a las páginas existentes, sin dependencias nuevas: `frontend/src/motion.ts`,
+`motion.css` y `components/motion.tsx`. Solo interfaz: no cambió ningún bot, regla, dato ni API. Publicado en `frontend/dist` sin reiniciar el
+dashboard. Respaldo: `Dashboard-respaldo-local/antes-de-transiciones`. Pendiente: `#flujo` no muestra sus datos hasta reiniciar el dashboard.

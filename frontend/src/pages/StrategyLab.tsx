@@ -135,7 +135,7 @@ export default function StrategyLab() {
       ) : (
         <>
           <div className="grid grid-cols-[1fr_270px] gap-3 h-[400px]">
-            <Panel title="Growth of $100" right={<span>historical · not a forecast</span>} bodyClass="p-2">
+            <Panel title="Growth of $100" bodyClass="p-2">
               {shown.length ? <Plot data={eqTraces} height={352} layout={{ yaxis: { ...baseLayout().yaxis, tickprefix: "$" } }} /> : <Empty title="Select at least one curve" />}
             </Panel>
             <Panel title="Curves" bodyClass="overflow-y-auto p-2 text-sm" className="min-h-0">

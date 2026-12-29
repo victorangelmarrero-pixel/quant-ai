@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -27,6 +28,16 @@ def load_json(path: Path) -> dict | None:
         return None
 
 
+@lru_cache(maxsize=256)
+def _summary(path: str, changed: int, size: int) -> dict:
+    """The few fields listings need. Files reach 800 MB, so an unchanged file is parsed once per process."""
+    data = load_json(Path(path))
+    if data is None:
+        return {"status": "unreadable"}
+    kind = "account" if "profiles" in data else "evaluation" if "strategies" in data else "unknown"
+    return {"status": "complete", "quick": bool(data.get("quick")), "claim": data.get("claim"), "kind": kind}
+
+
 def list_runs(root: Path | None = None) -> list[dict]:
     """Completed (results.json) and in-flight (report.md only) research runs, newest first."""
     base = (root or data_dir()) / "reports"
@@ -37,17 +48,9 @@ def list_runs(root: Path | None = None) -> list[dict]:
         res, rep = d / "results.json", d / "report.md"
         info = {"name": d.name, "path": str(d), "kind": "unknown", "status": "empty", "mtime": 0.0}
         if res.is_file():
-            data = load_json(res)
-            info["mtime"] = res.stat().st_mtime
-            if data is None:
-                info["status"] = "unreadable"
-            else:
-                info["status"] = "complete"
-                info["quick"] = bool(data.get("quick"))
-                info["claim"] = data.get("claim")
-                info["kind"] = (
-                    "account" if "profiles" in data else "evaluation" if "strategies" in data else "unknown"
-                )
+            stat = res.stat()
+            info["mtime"] = stat.st_mtime
+            info |= _summary(str(res), stat.st_mtime_ns, stat.st_size)
         elif rep.is_file():
             info["status"], info["mtime"] = "running or incomplete", rep.stat().st_mtime
             info["kind"] = "account" if "account" in d.name else "evaluation"

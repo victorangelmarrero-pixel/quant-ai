@@ -98,12 +98,21 @@ def test_ordered_analysts_roles_and_rebuttals(tmp_path, context):
     assert "Directly rebut the Bull" in requests[4].system
     assert payload(requests[5])["earlier_rounds"] == {"bull": BULL, "bear": BEAR}
     assert payload(requests[6])["earlier_rounds"]["bull_rebuttal"] == REBUTTAL
+    for request in requests[3:]:
+        assert request.schema["properties"]["evidence_keys"]["items"]["enum"] == [
+            "effr",
+            "fundamental_text",
+            "headline_1",
+            "return_pct",
+        ]
 
 
 @pytest.mark.parametrize(
     ("output", "reason"),
     [
-        (BULL | {"evidence_keys": ["effr"]}, "task_output_rejected"),
+        (BULL | {"evidence_keys": ["evidence.headline_1"]}, "invalid_output"),
+        (BULL | {"evidence_keys": ["technical.output.confidence"]}, "invalid_output"),
+        (BULL | {"evidence_keys": ["return_pct", "return_pct"]}, "task_output_rejected"),
         (BULL | {"confidence": 0.99}, "invalid_output"),
     ],
 )

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- NOT installed. Simulated account of the four-hour breakouts on Hyperliquid's public prices. Install only when Victor says so. -->
+<dict>
+    <key>Label</key>
+    <string>com.quantai.cryptobreakout</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@REPO@/.venv/bin/python</string>
+        <string>-u</string>
+        <string>-m</string>
+        <string>quant_ai.hyper.paper</string>
+        <string>run</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>@REPO@</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Comes back after a crash or a restart of the Mac, but not after "Detener", which ends cleanly. -->
+    <key>KeepAlive</key>
+    <dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+    <key>Nice</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>@REPO@/data/hyper/paper/run.log</string>
+    <key>StandardErrorPath</key>
+    <string>@REPO@/data/hyper/paper/run.log</string>
+</dict>
+</plist>
