@@ -4,11 +4,11 @@ A local research platform that tries to answer one question honestly: **does thi
 
 It covers data collection, backtesting, a risk engine, paper-trading bots that run around the clock, and a live dashboard. Every idea gets written rules before it is tested, and every result is kept, including the losers.
 
-> **Status, 29 December 2026.** Paper money only. After testing more than one million rule variations, three strategies were profitable in historical simulation and are now running live on paper. **None has made money live yet.** Nothing here is financial advice.
+> **Status, 29 December 2026.** After more than one million rule variations, **three strategies were profitable in backtests after costs**. They are now in a live test with paper money that runs through late June 2027. None has traded yet, so there are no live results to report. Nothing here is financial advice.
 
-![Replay of the bot's recorded decisions](docs/media/bot-decisions.gif)
+![Backtest replay of the calm and breakout strategy](docs/media/backtest-replay.gif)
 
-*The bot replaying its own recorded decisions on Bitcoin. Real log, simulated money. The dashboard is in Spanish.*
+*Backtest of "Calm and breakout" from July 2015 to November 2026, with simulated money and 0.24% round-trip costs included. It replays every trade in the saved log, in the dashboard's style. The shaded years are the one-shot test on later data.*
 
 ## The three that made money in backtests
 
@@ -54,6 +54,8 @@ Rules and full results: [200-day trend](docs/crypto_trend_week_preregistration.m
 | [Ideas from AI trading bots](research/nasdaq-ai-ideas/resultado.md) | 2 | 1 passed alone, but did not replace the noise zone |
 | [Weekly ETF machine learning (Qlib)](docs/qlib_etf_weekly_result.md) | 1 | Failed |
 
+**Earlier live paper test:** the project's first crypto rules, run on 13 paper accounts, are down $1,210.64 (0.93%) after 132 trades, on day 7 of 28.
+
 More studies on costs, exits, leverage and position size are in the [strategy registry](STRATEGY_REGISTRY.md), [`docs/`](docs) and [`research/`](research). Study write-ups are mostly in Spanish.
 
 ## How ideas are tested
@@ -75,13 +77,13 @@ More studies on costs, exits, leverage and position size are in the [strategy re
 
 ## The live dashboard
 
-![Live paper-trading page](docs/media/live-paper-bot.png)
+![Live page of the 200-day trend strategy](docs/media/trend-200-live.png)
 
-*An earlier crypto test: 13 paper accounts, 132 trades, down $1,210.64 (0.93%).*
+*Live paper test of the 200-day trend, day 5 of 180. It shows how far each coin is from its 200-day average. The rule only buys above it, so it is waiting. The dashboard is in Spanish.*
 
 ![What the bot is thinking](docs/media/decision-board.png)
 
-*Each strategy shows which entry conditions are met for each coin, and why it is waiting.*
+*The decision board of an earlier paper test: which entry conditions each coin meets, and why the bot is waiting.*
 
 More screens: [calm and breakout](docs/media/calm-breakout-live.png) · [decision log](docs/media/decision-log.png) · [lab results](docs/media/strategy-lab-results.png) · [crypto breakouts](docs/media/crypto-breakouts.png)
 
